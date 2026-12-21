@@ -54,6 +54,7 @@ class World:
         self.arrival_hooks = {}     # plan.action -> callable(person, plan)
         self.crime = None
         self.fallback_mind = ScriptedMind()
+        log.listeners.append(self._to_inboxes)
         for p in self.people:
             p.mind = ScriptedMind()
         self._sync_clock()
@@ -288,6 +289,28 @@ class World:
             listener.rumor, listener.rumor_from, listener.told = speaker.rumor, speaker.name, set()
             if self.crime:
                 self.crime.on_news(listener, speaker.rumor)
+
+    # --- perception inboxes ----------------------------------------------------------
+    INBOX_SIZE = 40
+
+    def _to_inboxes(self, e):
+        """Route what each resident perceived (and what was said to them) into their inbox."""
+        if e["kind"] == "perceive":
+            if e.get("clarity") == "muffled" and e.get("how") == "overheard":
+                return  # muffled chatter carries nothing to think about
+            self._deliver(e["who"], e, e.get("how", "perceived"), e["text"])
+        elif e["kind"] == "message":
+            for name in e.get("to", []):
+                self._deliver(name, e, "told", f"{e['who']} tells you: \"{e.get('line', e['text'])}\"")
+
+    def _deliver(self, name, e, how, text):
+        p = self.by_name.get(name.lower())
+        if not p or not p.alive:
+            return
+        p.inbox.append({"turn": e["turn"], "clock": e["clock"], "how": how, "text": text})
+        if len(p.inbox) > self.INBOX_SIZE:
+            p.inbox.pop(0)
+            p.inbox_lost += 1
 
     # --- minds --------------------------------------------------------------------
     def ask(self, p, q):

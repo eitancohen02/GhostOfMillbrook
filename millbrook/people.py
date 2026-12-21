@@ -84,6 +84,21 @@ class Person:
     weapon: str = None               # kind of weapon carried, if any
     sightings: list = field(default_factory=list)  # night sightings: (turn, label, pos, actual)
     mind: object = None              # decides for them: see minds.py
+    inbox: list = field(default_factory=list)  # what they perceived since their mind last read it
+    inbox_lost: int = 0              # older items dropped because the inbox was full
+    last_read: int = 0               # turn the inbox was last read
+
+    def read_inbox(self, turn):
+        """Everything perceived since the last read, oldest first; empties the inbox.
+
+        For a lab mind's prompt ("since you last thought: ..."). Each item is a dict with
+        turn, clock, how (seen, heard, overheard, told, whispered, ...) and text."""
+        items, lost = self.inbox, self.inbox_lost
+        self.inbox, self.inbox_lost, self.last_read = [], 0, turn
+        if lost:
+            items.insert(0, {"turn": None, "clock": "", "how": "forgotten",
+                             "text": f"(and {lost} older things you no longer remember clearly)"})
+        return items
 
     def shown_activity(self, reveal=False):
         """What an onlooker (or the ghost) sees them doing: secret plans get a cover story."""

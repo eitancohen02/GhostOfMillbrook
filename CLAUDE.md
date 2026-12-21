@@ -19,6 +19,7 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
 - `millbrook/runlog.py`: JSONL log, one file per run in `logs/`; every entry has time, turn, clock, kind, who, text
 - `millbrook/town.py`: grid, buildings, BFS paths, line of sight, light
 - `millbrook/people.py`: residents, routines, `Plan` (overrides the routine; `tile`, `action`, `secret`)
+  and `inbox`: what each one perceived since `read_inbox()` (filled from the log by `World._to_inboxes`)
 - `millbrook/world.py`: turn loop, perception (sight blur, sound and walls), chatter and rumors, ghost whispers
 - `millbrook/crime.py`: murderer, attacks, evidence, witnesses, police (code decides what is true)
 - `millbrook/minds.py`: every choice is a `Question` to `person.mind` via `world.ask`; `ScriptedMind` holds the
