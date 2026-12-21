@@ -1,53 +1,55 @@
-"""Pygame window for Millbrook: the town map, the residents, an event feed and the ghost's whisper box."""
+"""Pygame window for Millbrook: a pixel-art town in an oblique top-down view, the residents,
+an event feed and the ghost's whisper box.
+
+The town is drawn at art resolution (pixelart.T art pixels per tile) onto a small canvas,
+then scaled up by a whole number so the pixels stay crisp. Text is drawn afterwards at
+screen resolution.
+"""
 
 import math
 import os
 import time
 from collections import deque
+from types import SimpleNamespace
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame  # noqa: E402
 
-from .town import DOOR, FLOOR, LAMPS, WALL, H, W  # noqa: E402
+from . import pixelart as px  # noqa: E402
+from .pixelart import FOOT_Y, SPRITE_H, SPRITE_W, STRIP_UP, T  # noqa: E402
+from .town import H, W  # noqa: E402
+
+try:
+    from bidi import get_display  # noqa: E402
+except ImportError:  # older python-bidi
+    from bidi.algorithm import get_display  # noqa: E402
 from .world import TALK_RANGE  # noqa: E402
 
-TILE = 20
-HUD_H = 34
-MAP_W, MAP_H = W * TILE, H * TILE
-FEED_H = 196
-INPUT_H = 38
-SIDE_W = 390
-WIN_W, WIN_H = MAP_W + SIDE_W, HUD_H + MAP_H + FEED_H + INPUT_H
-
-BG = (24, 24, 30)
-PANEL = (34, 34, 42)
-TEXT = (226, 222, 214)
-DIM = (140, 138, 132)
+BG = (22, 20, 28)
+PANEL = (36, 32, 44)
+PANEL_EDGE = (70, 62, 84)
+TEXT = (232, 226, 212)
+DIM = (150, 144, 134)
 GHOST = (186, 140, 255)
 
-STREET_C = (64, 62, 58)
-WALL_C = (36, 32, 30)
-DOOR_C = (150, 104, 58)
-FLOOR_C = {"home": (128, 102, 80), "work": (92, 106, 124), "public": (112, 122, 86)}
-MARKET_C = (156, 142, 100)
-
 JOB_C = {
-    "officer": (70, 130, 240), "detective": (40, 80, 200), "barkeep": (40, 180, 170),
-    "cook": (90, 200, 160), "baker": (240, 210, 140), "doctor": (245, 245, 245),
-    "nurse": (210, 230, 240), "smith": (190, 90, 60), "clerk": (170, 120, 210),
-    "mayor": (220, 80, 200), "merchant": (240, 150, 50), "laborer": (150, 110, 70),
-    "retired": (160, 160, 160), "drifter": (110, 190, 90),
+    "officer": (90, 140, 240), "detective": (160, 130, 100), "barkeep": (60, 190, 180),
+    "cook": (110, 210, 170), "baker": (240, 214, 150), "doctor": (240, 240, 240),
+    "nurse": (210, 230, 240), "smith": (200, 110, 80), "clerk": (180, 140, 220),
+    "mayor": (220, 100, 210), "merchant": (240, 160, 70), "laborer": (180, 140, 100),
+    "retired": (180, 180, 180), "drifter": (130, 200, 110),
 }
 
 KIND_C = {
-    "message": (226, 222, 214), "think": (150, 200, 255), "person": GHOST,
-    "error": (255, 110, 100), "event": (200, 190, 140), "perceive": (170, 170, 170),
+    "message": (232, 226, 212), "think": (150, 200, 255), "person": GHOST,
+    "error": (255, 110, 100), "event": (214, 196, 140), "perceive": (170, 170, 170),
     "ui": (130, 220, 160),
 }
 
 COMMANDS = {"whisper", "look", "where", "who", "map", "pause", "resume", "speed", "help", "quit"}
 BUBBLE_MS = 2600
 BUBBLE_TURNS = 12
+MAX_DARK = 178
 
 
 def wrap(font, text, width):
@@ -65,6 +67,24 @@ def wrap(font, text, width):
     return lines or [""]
 
 
+FONT_NAMES = ("dejavusans", "freesans", "liberationsans")   # cover Hebrew and most scripts
+
+
+def load_font(size):
+    for name in FONT_NAMES:
+        path = pygame.font.match_font(name)
+        if path:
+            return pygame.font.Font(path, size)
+    return pygame.font.Font(None, size + 6)
+
+
+def visual(text):
+    """Right-to-left text (Hebrew, Arabic) reordered for left-to-right drawing."""
+    if any("\u0590" <= ch <= "\u08ff" or "\ufb1d" <= ch <= "\ufefc" for ch in text):
+        return get_display(text)
+    return text
+
+
 def darkness(minute):
     """0 by day, 1 by night, with a dusk and dawn ramp."""
     if 6.5 * 60 <= minute < 18.5 * 60:
@@ -76,29 +96,61 @@ def darkness(minute):
     return 1.0
 
 
+def choose_scale(requested=0):
+    if requested:
+        return requested
+    env = os.environ.get("MILLBROOK_SCALE")
+    if env:
+        return int(env)
+    pygame.display.init()
+    info = pygame.display.Info()
+    return 3 if info.current_w >= 1720 and info.current_h >= 1000 else 2
+
+
 class App:
-    def __init__(self, world, ghost, control, schedule):
+    def __init__(self, world, ghost, control, schedule, scale=0):
         pygame.init()
         pygame.display.set_caption("Ghost of Millbrook")
-        self.screen = pygame.display.set_mode((WIN_W, WIN_H))
+        self.S = S = choose_scale(scale)
+        self.TILE = T * S
+        self.MAP_W, self.MAP_H = W * self.TILE, H * self.TILE
+        self.HUD_H = 40
+        self.FEED_H = 200 if S >= 3 else 190
+        self.INPUT_H = 40
+        self.SIDE_W = 400
+        self.WIN_W = self.MAP_W + self.SIDE_W
+        self.WIN_H = self.HUD_H + self.MAP_H + self.FEED_H + self.INPUT_H
+        self.screen = pygame.display.set_mode((self.WIN_W, self.WIN_H))
         self.clock = pygame.time.Clock()
-        self.f_small = pygame.font.Font(None, 18)
-        self.f = pygame.font.Font(None, 21)
-        self.f_big = pygame.font.Font(None, 30)
+        self.f_small = load_font(13)
+        self.f = load_font(15)
+        self.f_big = load_font(21)
+
         self.world, self.ghost, self.control, self.schedule = world, ghost, control, schedule
+        self.art = px.TownArt(world.town)
+        self.canvas = pygame.Surface((W * T, H * T))
+        self.fx = pygame.Surface((W * T, H * T), pygame.SRCALPHA)   # overlays drawn after darkness
+        self.sprites = {}
+        self.facing = {}
+        self.dark_cache = {}
+        self.glow_lamp = px.radial_rgb(14, (120, 90, 40))
+        self.glow_fire = px.radial_rgb(12, (150, 70, 20))
+        self.blood = {}
+
         self.feed = deque(maxlen=200)
-        self.bubbles = {}         # name -> (text, color, expires_ms, thought)
-        self.rings = {}           # name -> (color, expires_ms)
+        self.bubbles = {}         # name -> (text, color, expires_ms, thought, turn)
+        self.rings = {}           # name -> (color, expires_ms, turn)
         self.selected = None
         self.reveal = False
         self.input = ""
         self.prev_pos = {p.name: p.pos for p in world.people}
         self.last_step = time.monotonic()
-        self.map_surface = self._draw_static_map()
-        self.night_cache = (None, None)
         ghost.out = self.ui_line
         world.log.listeners.append(self.on_log)
         pygame.key.start_text_input()
+
+    def txt(self, font, text, color):
+        return font.render(visual(str(text)), True, color)
 
     # --- log and feed -----------------------------------------------------
     def ui_line(self, text):
@@ -122,54 +174,6 @@ class App:
             kind == "event" and cause not in ("setup", "routine", "plan expired", "") and not cause.startswith("plan"))
         if show:
             self.feed.append((kind, e["clock"], e["text"], bool(e.get("secret"))))
-
-    # --- static map -------------------------------------------------------
-    def _draw_static_map(self):
-        town = self.world.town
-        surf = pygame.Surface((MAP_W, MAP_H))
-        for y in range(H):
-            for x in range(W):
-                ch = town.grid[y][x]
-                r = pygame.Rect(x * TILE, y * TILE, TILE, TILE)
-                if ch == WALL:
-                    c = WALL_C
-                elif ch == DOOR:
-                    c = DOOR_C
-                elif ch == FLOOR:
-                    b = town.building_at((x, y))
-                    c = MARKET_C if not b.walled else FLOOR_C[b.kind]
-                    if (x + y) % 2:
-                        c = tuple(max(0, v - 8) for v in c)
-                else:
-                    c = STREET_C if (x + y) % 2 else tuple(v + 4 for v in STREET_C)
-                surf.fill(c, r)
-        for b in town.buildings.values():
-            label = self.f_small.render(b.name, True, (20, 20, 20))
-            cx = (b.x + b.w / 2) * TILE - label.get_width() / 2
-            cy = (b.y + b.h - (1.6 if b.walled else 1.1)) * TILE
-            surf.blit(label, (cx, cy))
-        for lx, ly in LAMPS:
-            pygame.draw.circle(surf, (90, 80, 60), (lx * TILE + TILE // 2, ly * TILE + TILE // 2), 5)
-            pygame.draw.circle(surf, (255, 220, 120), (lx * TILE + TILE // 2, ly * TILE + TILE // 2), 3)
-        return surf
-
-    def _night_overlay(self):
-        m = self.world.minute_of_day
-        if self.night_cache[0] == m:
-            return self.night_cache[1]
-        dark = darkness(m)
-        overlay = None
-        if dark > 0:
-            overlay = pygame.Surface((MAP_W, MAP_H), pygame.SRCALPHA)
-            town = self.world.town
-            for y in range(H):
-                for x in range(W):
-                    lit = town.is_lit((x, y), m) if dark >= 1 else False
-                    alpha = int((55 if lit else 175) * dark)
-                    color = (40, 30, 10, alpha) if lit else (8, 10, 30, alpha)
-                    overlay.fill(color, (x * TILE, y * TILE, TILE, TILE))
-        self.night_cache = (m, overlay)
-        return overlay
 
     # --- simulation -------------------------------------------------------
     def advance(self):
@@ -200,28 +204,46 @@ class App:
                 self.control["reason"] = f"reached {limit} turns"
                 break
 
-    def draw_pos(self, p):
+    def frac(self):
         speed = self.control["speed"]
-        frac = 1.0 if speed <= 0 or self.control["paused"] else min(1.0, (time.monotonic() - self.last_step) / speed)
-        px, py = self.prev_pos.get(p.name, p.pos)
-        x = px + (p.pos[0] - px) * frac
-        y = py + (p.pos[1] - py) * frac
-        return x * TILE + TILE / 2, HUD_H + y * TILE + TILE / 2
+        if speed <= 0 or self.control["paused"]:
+            return 1.0
+        return min(1.0, (time.monotonic() - self.last_step) / speed)
+
+    def art_pos(self, p):
+        """Feet position in art pixels, interpolated between turns."""
+        f = self.frac()
+        px_, py_ = self.prev_pos.get(p.name, p.pos)
+        x = px_ + (p.pos[0] - px_) * f
+        y = py_ + (p.pos[1] - py_) * f
+        return x * T + T / 2, y * T + FOOT_Y
+
+    def screen_pos(self, ax, ay):
+        return ax * self.S, self.HUD_H + ay * self.S
+
+    def draw_pos(self, p):
+        return self.screen_pos(*self.art_pos(p))
 
     # --- input ------------------------------------------------------------
+    def person_at(self, mx, my):
+        best, best_d = None, None
+        for p in self.world.living():
+            sx, sy = self.draw_pos(p)
+            cy = sy - 7 * self.S
+            if abs(mx - sx) <= 6 * self.S and sy - 18 * self.S <= my <= sy + 3 * self.S:
+                d = math.hypot(mx - sx, my - cy)
+                if best is None or d < best_d:
+                    best, best_d = p, d
+        return best
+
     def handle_event(self, ev):
         if ev.type == pygame.QUIT:
             self.control["running"] = False
             self.control["reason"] = "window closed"
         elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
             mx, my = ev.pos
-            if mx < MAP_W and HUD_H <= my < HUD_H + MAP_H:
-                best, best_d = None, TILE * 0.9
-                for p in self.world.living():
-                    x, y = self.draw_pos(p)
-                    d = math.hypot(mx - x, my - y)
-                    if d < best_d:
-                        best, best_d = p, d
+            if mx < self.MAP_W and self.HUD_H <= my < self.HUD_H + self.MAP_H:
+                best = self.person_at(mx, my)
                 if best is not self.selected:
                     self.selected = best
                     if best:
@@ -263,17 +285,55 @@ class App:
         else:
             self.ui_line("Click a resident to whisper to them, or type a command (help).")
 
+    # --- sprites ------------------------------------------------------------
+    def sprite(self, p, facing, frame, variant=""):
+        key = (p.name, facing, frame, variant)
+        s = self.sprites.get(key)
+        if s is None:
+            base = px.person_sprite(p, facing, frame)
+            if variant.startswith("lying"):
+                s = pygame.transform.rotate(base, 90)
+                if ":" in variant:
+                    rgb = tuple(int(v) for v in variant.split(":")[1].split(","))
+                    s = px.glow_outline(s, rgb)
+            elif variant == "dead":
+                s = pygame.transform.rotate(base, -90)
+                s.fill((170, 160, 170), special_flags=pygame.BLEND_RGB_MULT)
+            elif variant == "faded":
+                s = base.copy()
+                s.set_alpha(80)
+            elif variant.startswith("glow:"):
+                rgb = tuple(int(v) for v in variant[5:].split(","))
+                s = px.glow_outline(base, rgb)
+            else:
+                s = base
+            self.sprites[key] = s
+        return s
+
+    def update_facing(self, p):
+        prev = self.prev_pos.get(p.name, p.pos)
+        dx, dy = p.pos[0] - prev[0], p.pos[1] - prev[1]
+        if dx or dy:
+            if abs(dx) >= abs(dy):
+                self.facing[p.name] = "right" if dx > 0 else "left"
+            else:
+                self.facing[p.name] = "down" if dy > 0 else "up"
+        return self.facing.get(p.name, "down"), bool(dx or dy)
+
     # --- drawing ----------------------------------------------------------
     def draw(self):
         s = self.screen
         s.fill(BG)
-        s.blit(self.map_surface, (0, HUD_H))
-        overlay = self._night_overlay()
-        if overlay:
-            s.blit(overlay, (0, HUD_H))
-        self.draw_evidence()
-        self.draw_perception()
-        self.draw_people()
+        c = self.canvas
+        c.blit(self.art.ground, (0, 0))
+        self.draw_evidence(c)
+        self.draw_world(c)
+        self.draw_darkness(c)
+        self.draw_fx(c)
+        scaled = pygame.transform.scale(c, (self.MAP_W, self.MAP_H))
+        s.blit(scaled, (0, self.HUD_H))
+        self.draw_signs()
+        self.draw_labels()
         self.draw_bubbles()
         self.draw_hud()
         self.draw_side()
@@ -282,72 +342,179 @@ class App:
         self.draw_banner()
         pygame.display.flip()
 
-    def draw_perception(self):
-        p = self.selected
-        if not p:
-            return
-        cx, cy = self.draw_pos(p)
-        ring = pygame.Surface((MAP_W, MAP_H), pygame.SRCALPHA)
-        pygame.draw.circle(ring, (250, 220, 90, 28), (cx, cy - HUD_H), TALK_RANGE * TILE)
-        pygame.draw.circle(ring, (250, 220, 90, 90), (cx, cy - HUD_H), TALK_RANGE * TILE, 1)
-        s = self.screen
-        s.blit(ring, (0, HUD_H))
-        for d, label, other in self.world.visible_to(p):
-            ox, oy = self.draw_pos(other)
-            pygame.draw.line(s, (150, 150, 150), (cx, cy), (ox, oy), 1)
-
-    def draw_people(self):
-        s = self.screen
-        now = pygame.time.get_ticks()
+    def draw_world(self, c):
+        """Rows from back to front: each row's walls and props, then the people standing in it."""
+        rows = {}
         seen = {}
-        if self.selected:
-            seen = {o.name: label for _, label, o in self.world.visible_to(self.selected)}
         if self.selected and not self.selected.alive:
             self.selected = None
+        if self.selected:
+            seen = {o.name: label for _, label, o in self.world.visible_to(self.selected)}
+        for p in self.world.living():
+            ax, ay = self.art_pos(p)
+            rows.setdefault(min(H - 1, max(0, int(ay // T))), []).append((ay, ax, p))
         crime = self.world.crime
-        for p in self.world.living():
-            x, y = self.draw_pos(p)
-            color = JOB_C.get(p.job, (200, 200, 200))
-            faded = self.selected is not None and p is not self.selected and p.name not in seen
-            if p.asleep:
-                color = tuple(int(c * 0.45) for c in color)
-            if faded:
-                color = tuple(int(c * 0.35 + 20) for c in color)
-            ring = self.rings.get(p.name)
-            if ring and ring[1] > now and self.world.turn - ring[2] <= BUBBLE_TURNS:
-                pulse = 3 + 2 * math.sin(now / 120)
-                pygame.draw.circle(s, ring[0], (x, y), TILE * 0.5 + pulse, 2)
-            pygame.draw.circle(s, (15, 15, 15), (x, y), TILE * 0.38 + 1)
-            pygame.draw.circle(s, color, (x, y), TILE * 0.38)
-            if p.injured:
-                pygame.draw.circle(s, (220, 40, 40), (x, y), TILE * 0.38, 2)
-            if p.arrested:
-                for dx in (-5, 0, 5):
-                    pygame.draw.line(s, (200, 200, 210), (x + dx, y - 9), (x + dx, y + 9), 2)
-            if self.reveal and crime and p is crime.murderer:
-                pygame.draw.circle(s, (255, 30, 30), (x, y), TILE * 0.62, 3)
-            if p.rumor:
-                pygame.draw.circle(s, GHOST, (x + 6, y - 6), 3)
-            if p.asleep:
-                s.blit(self.f_small.render("z", True, (200, 200, 255)), (x + 5, y - 14))
-            if p is self.selected:
-                pygame.draw.circle(s, (255, 255, 255), (x, y), TILE * 0.55, 2)
-                self._label(p.name, x, y + 11, (255, 255, 255))
-            elif p.name in seen and seen[p.name] != "someone":
-                self._label(seen[p.name], x, y + 11, (250, 230, 160))
-        mx, my = pygame.mouse.get_pos()
-        for p in self.world.living():
-            x, y = self.draw_pos(p)
-            if math.hypot(mx - x, my - y) < TILE * 0.5:
-                self._label(f"{p.name} ({p.job})", x, y - 22, (255, 255, 255))
-                break
+        now = pygame.time.get_ticks()
+        frac = self.frac()
+        for row in range(H):
+            c.blit(self.art.rows[row], (0, row * T - STRIP_UP))
+            for ay, ax, p in sorted(rows.get(row, []), key=lambda t: t[0]):
+                facing, moving = self.update_facing(p)
+                if p.asleep:
+                    red = self.reveal and crime and p is crime.murderer
+                    spr = self.sprite(p, "down", 0, "lying:255,40,40" if red else "lying")
+                    c.blit(spr, (round(ax) - spr.get_width() // 2, round(ay) - spr.get_height() + 2))
+                    continue
+                frame = int(frac * 2) % 2 if moving and frac < 1 else 0
+                variant = ""
+                if self.selected is not None and p is not self.selected and p.name not in seen:
+                    variant = "faded"
+                if p is self.selected:
+                    variant = "glow:255,255,255"
+                elif self.reveal and crime and p is crime.murderer:
+                    variant = "glow:255,40,40"
+                else:
+                    ring = self.rings.get(p.name)
+                    if ring and ring[1] > now and self.world.turn - ring[2] <= BUBBLE_TURNS and (now // 200) % 2:
+                        variant = "glow:" + ",".join(str(v) for v in ring[0])
+                spr = self.sprite(p, facing, frame, variant)
+                x0 = round(ax) - spr.get_width() // 2
+                y0 = round(ay) - spr.get_height() + 1 + (1 if variant.startswith("glow") else 0)
+                shadow = pygame.Surface((7, 3), pygame.SRCALPHA)
+                pygame.draw.ellipse(shadow, (0, 0, 0, 80), (0, 0, 7, 3))
+                c.blit(shadow, (round(ax) - 3, round(ay) - 1))
+                c.blit(spr, (x0, y0))
+                if p.arrested:
+                    for k in (-3, 0, 3):
+                        c.fill((180, 184, 196), (round(ax) + k, round(ay) - 15, 1, 15))
+                    c.fill((180, 184, 196), (round(ax) - 4, round(ay) - 15, 9, 1))
+
+    def draw_evidence(self, c):
+        crime = self.world.crime
+        if not crime:
+            return
+        for i, ev in enumerate(crime.evidence):
+            if ev.details.get("removed"):
+                continue
+            ax, ay = ev.pos[0] * T + T // 2, ev.pos[1] * T + FOOT_Y
+            if ev.kind == "blood":
+                pool = self.blood.setdefault(i, px.blood_pool(px.seeded("blood", i)))
+                c.blit(pool, (ax - 5, ay - 4))
+            elif ev.kind == "body":
+                victim = self.world.by_name[ev.victim.lower()]
+                spr = self.sprite(victim, "down", 0, "dead")
+                c.blit(spr, (ax - spr.get_width() // 2, ay - spr.get_height() + 3))
+            elif ev.kind == "weapon":
+                c.blit(px.weapon_sprite(ev.details.get("weapon", "knife")), (ax + 2, ay - 2))
+
+    def draw_darkness(self, c):
+        m = self.world.minute_of_day
+        dark = darkness(m)
+        if dark <= 0:
+            return
+        level = round(dark * 16)
+        indoor = 6 * 60 <= m < 23 * 60
+        key = (level, indoor)
+        overlay = self.dark_cache.get(key)
+        if overlay is None:
+            alpha = int(MAX_DARK * level / 16)
+            overlay = pygame.Surface((W * T, H * T), pygame.SRCALPHA)
+            overlay.fill((10, 12, 40, alpha))
+            hole = px.radial(34, alpha)
+            for lx, ly in px.LAMPS:
+                overlay.blit(hole, (lx * T + 5 - 34, ly * T + 4 - 34), special_flags=pygame.BLEND_RGBA_SUB)
+            fire = px.radial(16, alpha)
+            for fx, fy in self.art.fires:
+                overlay.blit(fire, (fx - 16, fy - 16), special_flags=pygame.BLEND_RGBA_SUB)
+            if indoor:
+                for rect, _ in self.art.interiors:
+                    overlay.fill((0, 0, 0, int(alpha * 0.78)), rect, special_flags=pygame.BLEND_RGBA_SUB)
+            self.dark_cache[key] = overlay
+        c.blit(overlay, (0, 0))
+        k = dark
+        for lx, ly in self.art.lamps:
+            g = self.glow_lamp
+            c.blit(g, (lx - 14, ly - 14), special_flags=pygame.BLEND_RGB_ADD)
+            c.fill((255, 232, 150), (lx - 1, ly - 1, 3, 3))
+        for fx, fy in self.art.fires:
+            c.blit(self.glow_fire, (fx - 12, fy - 12), special_flags=pygame.BLEND_RGB_ADD)
+        if indoor and k > 0.3:
+            warm = (int(22 * k), int(14 * k), int(2 * k))
+            for rect, _ in self.art.interiors:
+                c.fill(warm, rect, special_flags=pygame.BLEND_RGB_ADD)
+
+    def draw_fx(self, c):
+        """Things the ghost always sees, even in the dark: perception, sleep, markers."""
+        fx = self.fx
+        fx.fill((0, 0, 0, 0))
+        now = pygame.time.get_ticks()
+        p = self.selected
+        if p:
+            ax, ay = self.art_pos(p)
+            cx, cy = round(ax), round(ay) - 3
+            pygame.draw.circle(fx, (250, 220, 90, 26), (cx, cy), int(TALK_RANGE * T))
+            pygame.draw.circle(fx, (250, 220, 90, 120), (cx, cy), int(TALK_RANGE * T), 1)
+            for _, _, other in self.world.visible_to(p):
+                ox, oy = self.art_pos(other)
+                pygame.draw.line(fx, (240, 240, 240, 90), (cx, round(ay) - 8), (round(ox), round(oy) - 8))
+            bob = (now // 250) % 2
+            hx, hy = round(ax), round(ay) - SPRITE_H - 4 + bob
+            for k, wdt in enumerate((5, 3, 1)):
+                fx.fill((255, 255, 255, 255), (hx - wdt // 2, hy + k, wdt, 1))
+        for q in self.world.living():
+            ax, ay = self.art_pos(q)
+            x, y = round(ax), round(ay)
+            if q.asleep:
+                t = (now // 400 + hash(q.name)) % 6
+                for gx, gy in px.Z_GLYPH:
+                    fx.set_at((x + 4 + gx + t // 2, y - 10 - t + gy), (210, 214, 255, 230 - t * 30))
+                continue
+            if q.rumor:
+                fx.fill((*GHOST, 255), (x + 3, y - SPRITE_H + 2, 2, 2))
+            if q.injured:
+                fx.fill((230, 50, 50, 255), (x - 4, y - SPRITE_H + 2, 3, 1))
+                fx.fill((230, 50, 50, 255), (x - 3, y - SPRITE_H + 1, 1, 3))
+        c.blit(fx, (0, 0))
+
+    def draw_signs(self):
+        for text, ax, ay in self.art.signs:
+            img = self.txt(self.f_small, text, (240, 230, 200))
+            sx, sy = ax * self.S - img.get_width() / 2, self.HUD_H + ay * self.S - img.get_height() - 2
+            sy = max(self.HUD_H + 1, sy)
+            plate = pygame.Rect(sx - 4, sy - 1, img.get_width() + 8, img.get_height() + 2)
+            pygame.draw.rect(self.screen, (64, 44, 30), plate)
+            pygame.draw.rect(self.screen, (28, 20, 16), plate, 1)
+            self.screen.blit(img, (sx, sy))
 
     def _label(self, text, x, y, color):
-        img = self.f_small.render(text, True, color)
-        bg = pygame.Surface((img.get_width() + 6, img.get_height() + 2), pygame.SRCALPHA)
-        bg.fill((0, 0, 0, 150))
-        self.screen.blit(bg, (x - bg.get_width() / 2, y))
-        self.screen.blit(img, (x - img.get_width() / 2 , y + 1))
+        img = self.txt(self.f_small, text, color)
+        bg = pygame.Surface((img.get_width() + 8, img.get_height() + 4), pygame.SRCALPHA)
+        bg.fill((10, 8, 16, 190))
+        left = min(max(2, x - bg.get_width() / 2), self.MAP_W - bg.get_width() - 2)
+        self.screen.blit(bg, (left, y))
+        self.screen.blit(img, (left + 4, y + 2))
+
+    def draw_labels(self):
+        crime = self.world.crime
+        if crime:
+            for ev in crime.evidence:
+                if ev.kind == "body" and not ev.details.get("removed"):
+                    sx, sy = self.screen_pos(ev.pos[0] * T + T / 2, ev.pos[1] * T + FOOT_Y)
+                    self._label(ev.victim + ("" if ev.found else " (not found yet)"), sx, sy + 4, (255, 150, 140))
+        if self.selected:
+            seen = self.world.visible_to(self.selected)
+            sx, sy = self.draw_pos(self.selected)
+            self._label(self.selected.name, sx, sy + 3, (255, 255, 255))
+            for _, label, o in seen:
+                if label != "someone":
+                    ox, oy = self.draw_pos(o)
+                    self._label(label, ox, oy + 3, (250, 230, 160))
+        mx, my = pygame.mouse.get_pos()
+        if mx < self.MAP_W and self.HUD_H <= my < self.HUD_H + self.MAP_H:
+            p = self.person_at(mx, my)
+            if p and p is not self.selected:
+                sx, sy = self.draw_pos(p)
+                self._label(f"{p.name} ({p.job})", sx, sy - (SPRITE_H + 9) * self.S, (255, 255, 255))
 
     def draw_bubbles(self):
         now = pygame.time.get_ticks()
@@ -357,79 +524,79 @@ class App:
                 del self.bubbles[name]
                 continue
             x, y = self.draw_pos(by_name[name])
+            head = y - (SPRITE_H + 1) * self.S
             short = text if len(text) <= 46 else text[:44] + "…"
-            img = self.f_small.render(short, True, (20, 20, 20) if not thought else (20, 30, 60))
-            w, h = img.get_width() + 12, img.get_height() + 8
-            bx = min(max(2, x - w / 2), MAP_W - w - 2)
-            by = max(HUD_H + 2, y - TILE - h)
-            fill = (245, 242, 230) if not thought else (205, 225, 255)
-            pygame.draw.rect(self.screen, fill, (bx, by, w, h), border_radius=8)
+            img = self.txt(self.f_small, short, (24, 20, 28) if not thought else (20, 30, 70))
+            w, h = img.get_width() + 14, img.get_height() + 10
+            bx = min(max(2, x - w / 2), self.MAP_W - w - 2)
+            by = max(self.HUD_H + 2, head - h - 6)
+            fill = (246, 240, 224) if not thought else (206, 224, 255)
+            rect = pygame.Rect(bx, by, w, h)
+            pygame.draw.rect(self.screen, fill, rect)
+            pygame.draw.rect(self.screen, (24, 20, 28), rect, 2)
             if thought:
-                pygame.draw.circle(self.screen, fill, (x + 4, by + h + 4), 3)
+                pygame.draw.rect(self.screen, fill, (x + 2, by + h + 2, 5, 5))
+                pygame.draw.rect(self.screen, (24, 20, 28), (x + 2, by + h + 2, 5, 5), 1)
             else:
-                pygame.draw.polygon(self.screen, fill, [(x - 4, by + h), (x + 4, by + h), (x, by + h + 6)])
-            self.screen.blit(img, (bx + 6, by + 4))
-
-    def draw_evidence(self):
-        crime = self.world.crime
-        if not crime:
-            return
-        s = self.screen
-        for ev in crime.evidence:
-            if ev.details.get("removed"):
-                continue
-            x = ev.pos[0] * TILE + TILE / 2
-            y = HUD_H + ev.pos[1] * TILE + TILE / 2
-            if ev.kind == "blood":
-                for dx, dy, r in ((-4, 3, 6), (5, -2, 4), (2, 6, 3)):
-                    pygame.draw.circle(s, (120, 10, 15), (x + dx, y + dy), r)
-            elif ev.kind == "body":
-                pygame.draw.line(s, (230, 40, 40), (x - 7, y - 7), (x + 7, y + 7), 3)
-                pygame.draw.line(s, (230, 40, 40), (x - 7, y + 7), (x + 7, y - 7), 3)
-                self._label(ev.victim + ("" if ev.found else " (not found yet)"), x, y + 10, (255, 140, 130))
-            elif ev.kind == "weapon":
-                pygame.draw.line(s, (210, 210, 220), (x + 2, y - 8), (x + 10, y - 2), 3)
+                pygame.draw.polygon(self.screen, fill, [(x - 5, by + h - 2), (x + 5, by + h - 2), (x, by + h + 6)])
+                pygame.draw.line(self.screen, (24, 20, 28), (x - 5, by + h - 1), (x, by + h + 6), 2)
+                pygame.draw.line(self.screen, (24, 20, 28), (x + 5, by + h - 1), (x, by + h + 6), 2)
+            self.screen.blit(img, (bx + 7, by + 5))
 
     def draw_banner(self):
         if not self.world.finished:
             return
         text = f"The run is over: {self.world.finished}."
-        img = self.f_big.render(text, True, (255, 255, 255))
+        img = self.txt(self.f_big, text, (255, 255, 255))
         w, h = img.get_width() + 40, img.get_height() + 24
-        x, y = (MAP_W - w) / 2, HUD_H + 20
+        x, y = (self.MAP_W - w) / 2, self.HUD_H + 24
         box = pygame.Surface((w, h), pygame.SRCALPHA)
-        box.fill((120, 20, 20, 220))
+        box.fill((120, 20, 20, 230))
         self.screen.blit(box, (x, y))
+        pygame.draw.rect(self.screen, (250, 200, 190), (x, y, w, h), 2)
         self.screen.blit(img, (x + 20, y + 12))
+
+    def panel(self, rect):
+        pygame.draw.rect(self.screen, PANEL, rect)
+        pygame.draw.rect(self.screen, PANEL_EDGE, rect, 2)
 
     def draw_hud(self):
         s = self.screen
-        s.fill(PANEL, (0, 0, WIN_W, HUD_H))
-        s.blit(self.f_big.render(self.world.clock_text(), True, TEXT), (10, 7))
+        self.panel(pygame.Rect(0, 0, self.WIN_W, self.HUD_H))
+        dark = darkness(self.world.minute_of_day)
+        icon = (250, 214, 90) if dark < 0.5 else (200, 210, 250)
+        pygame.draw.circle(s, icon, (20, self.HUD_H // 2), 9)
+        if dark >= 0.5:
+            pygame.draw.circle(s, PANEL, (24, self.HUD_H // 2 - 3), 8)
+        s.blit(self.txt(self.f_big, self.world.clock_text(), TEXT), (38, 10))
         state = "PAUSED" if self.control["paused"] else (
             "fastest" if self.control["speed"] <= 0 else f"{self.control['speed']:.2f}s / minute")
-        s.blit(self.f.render(f"turn {self.world.turn}   {state}", True, DIM), (180, 10))
+        s.blit(self.txt(self.f, f"turn {self.world.turn}   {state}", DIM), (210, 13))
         hint = "click a resident · type + Enter to whisper · Tab pause · Up/Down speed · Esc deselect · F2 secrets"
-        img = self.f_small.render(hint, True, DIM)
-        s.blit(img, (WIN_W - img.get_width() - 10, 11))
+        img = self.txt(self.f_small, hint, DIM)
+        s.blit(img, (self.WIN_W - img.get_width() - 12, 14))
+
+    def portrait(self, p, scale):
+        spr = px.person_sprite(p, "down", 0)
+        return pygame.transform.scale(spr, (spr.get_width() * scale, spr.get_height() * scale))
 
     def draw_side(self):
         s = self.screen
-        x0, y = MAP_W + 12, HUD_H + 10
-        s.fill(PANEL, (MAP_W, HUD_H, SIDE_W, MAP_H + FEED_H))
-        width = SIDE_W - 24
+        x0, y = self.MAP_W + 14, self.HUD_H + 12
+        self.panel(pygame.Rect(self.MAP_W, self.HUD_H, self.SIDE_W, self.MAP_H + self.FEED_H))
+        width = self.SIDE_W - 28
         p = self.selected
         if not p:
             people = self.world.people
             asleep = sum(1 for q in people if q.asleep)
             believers = sum(1 for q in people if q.rumor)
-            s.blit(self.f_big.render("Millbrook", True, TEXT), (x0, y))
+            s.blit(self.txt(self.f_big, "Millbrook", TEXT), (x0, y))
             y += 34
             for line in [f"{sum(1 for q in people if q.alive)} alive, {asleep} asleep",
                          f"{believers} believe a rumor (purple dot)",
                          "", "You are the ghost. Click someone to see",
                          "through their eyes, then type to whisper."]:
-                s.blit(self.f.render(line, True, TEXT if line else DIM), (x0, y))
+                s.blit(self.txt(self.f, line, TEXT if line else DIM), (x0, y))
                 y += 22
             crime = self.world.crime
             if crime:
@@ -437,7 +604,7 @@ class App:
                 dead = [q.name for q in people if not q.alive]
                 found = [e.victim for e in crime.evidence if e.kind == "body" and e.found]
                 held = [q.name for q in people if q.arrested]
-                s.blit(self.f.render("The case", True, (240, 120, 110)), (x0, y))
+                s.blit(self.txt(self.f, "The case", (240, 120, 110)), (x0, y))
                 y += 22
                 rows = [f"dead: {', '.join(dead) or 'nobody'}",
                         f"bodies found: {', '.join(found) or 'none'}",
@@ -448,32 +615,36 @@ class App:
                     rows.append(f"[secret] murderer: {crime.murderer.name}, {crime.motive} ({crime.target.name})")
                 for row in rows:
                     for ln in wrap(self.f_small, row, width):
-                        s.blit(self.f_small.render(ln, True, TEXT), (x0, y))
+                        s.blit(self.txt(self.f_small, ln, TEXT), (x0, y))
                         y += 17
-            y += 10
-            s.blit(self.f.render("Jobs", True, DIM), (x0, y))
-            y += 22
+            y += 12
+            s.blit(self.txt(self.f, "Who wears what", DIM), (x0, y))
+            y += 24
             col = 0
-            for job, c in JOB_C.items():
-                cx = x0 + col * 120
-                pygame.draw.circle(s, c, (cx + 7, y + 8), 7)
-                s.blit(self.f_small.render(job, True, TEXT), (cx + 20, y + 2))
+            for job in JOB_C:
+                dummy = SimpleNamespace(name=job, job=job, look="a slim figure in a grey jacket")
+                img = self.portrait(dummy, 3)
+                cx = x0 + col * 124
+                s.blit(img, (cx, y))
+                s.blit(self.txt(self.f_small, job, TEXT), (cx + 34, y + 30))
                 col += 1
                 if col == 3:
-                    col, y = 0, y + 22
+                    col, y = 0, y + 58
             return
-        s.blit(self.f_big.render(p.name, True, JOB_C.get(p.job, TEXT)), (x0, y))
-        y += 32
+        img = self.portrait(p, 4)
+        s.blit(img, (x0, y))
+        tx = x0 + img.get_width() + 12
+        s.blit(self.txt(self.f_big, p.name, JOB_C.get(p.job, TEXT)), (tx, y + 8))
+        for k, ln in enumerate(wrap(self.f, f"{p.trait} {p.job}", width - img.get_width() - 12)):
+            s.blit(self.txt(self.f, ln, TEXT), (tx, y + 40 + k * 20))
+        for k, ln in enumerate(wrap(self.f_small, p.look, width - img.get_width() - 12)):
+            s.blit(self.txt(self.f_small, ln, DIM), (tx, y + 62 + k * 17))
+        y += img.get_height() + 8
         activity = "asleep" if p.asleep else (p.current[0] if p.current else "?")
         here = self.world.town.place_name(p.pos)
         goal_place = p.current[1] if p.current else ""
-        if p.path and goal_place and goal_place != "street":
-            where = f"on the way to {goal_place}"
-        else:
-            where = f"in {here}"
+        where = f"on the way to {goal_place}" if p.path and goal_place and goal_place != "street" else f"in {here}"
         lines = [
-            (f"{p.trait} {p.job}", TEXT),
-            (p.look, DIM),
             (f"home: {p.home}" + (f"   work: {p.workplace}" if p.workplace else ""), DIM),
             (f"now: {activity}, {where}", TEXT),
         ]
@@ -491,52 +662,52 @@ class App:
         lines.append((f"friends: {', '.join(sorted(p.friends)) or 'none'}", DIM))
         for text, color in lines:
             for ln in wrap(self.f, text, width):
-                s.blit(self.f.render(ln, True, color), (x0, y))
+                s.blit(self.txt(self.f, ln, color), (x0, y))
                 y += 20
         y += 4
-        s.blit(self.f.render("credibility", True, DIM), (x0, y))
-        pygame.draw.rect(s, (60, 60, 70), (x0 + 90, y + 3, 150, 10))
-        pygame.draw.rect(s, (120, 210, 120), (x0 + 90, y + 3, int(150 * p.credibility), 10))
+        s.blit(self.txt(self.f, "credibility", DIM), (x0, y))
+        pygame.draw.rect(s, (60, 56, 70), (x0 + 92, y + 3, 150, 10))
+        pygame.draw.rect(s, (120, 210, 120), (x0 + 92, y + 3, int(150 * p.credibility), 10))
+        pygame.draw.rect(s, (24, 20, 28), (x0 + 92, y + 3, 150, 10), 1)
         y += 26
         seen = self.world.visible_to(p)
-        s.blit(self.f.render(f"sees ({len(seen)}):", True, DIM), (x0, y))
+        s.blit(self.txt(self.f, f"sees ({len(seen)}):", DIM), (x0, y))
         y += 20
         for d, label, other in seen[:12]:
-            s.blit(self.f_small.render(f"· {label}  ({d:.0f} m)", True, (250, 230, 160)), (x0 + 6, y))
+            s.blit(self.txt(self.f_small, f"· {label}  ({d:.0f} m)", (250, 230, 160)), (x0 + 6, y))
             y += 17
         if not seen:
-            s.blit(self.f_small.render("· nobody" if not p.asleep else "· nothing (asleep)", True, DIM), (x0 + 6, y))
+            s.blit(self.txt(self.f_small, "· nobody" if not p.asleep else "· nothing (asleep)", DIM), (x0 + 6, y))
 
     def draw_feed(self):
         s = self.screen
-        top = HUD_H + MAP_H
-        s.fill((20, 20, 26), (0, top, MAP_W, FEED_H))
-        y = top + FEED_H - 6
+        top = self.HUD_H + self.MAP_H
+        rect = pygame.Rect(0, top, self.MAP_W, self.FEED_H)
+        pygame.draw.rect(s, (18, 16, 24), rect)
+        pygame.draw.rect(s, PANEL_EDGE, rect, 2)
+        y = top + self.FEED_H - 8
         for kind, clock, text, secret in reversed(self.feed):
             if secret and not self.reveal:
                 continue
             if secret:
                 kind = "error"
-            lines = wrap(self.f_small, text, MAP_W - 120)
+            lines = wrap(self.f_small, text, self.MAP_W - 130)
             for ln in reversed(lines):
                 y -= 17
-                if y < top + 4:
+                if y < top + 6:
                     return
-                s.blit(self.f_small.render(ln, True, KIND_C.get(kind, TEXT)), (100, y))
-            s.blit(self.f_small.render(clock, True, DIM), (8, y))
+                s.blit(self.txt(self.f_small, ln, KIND_C.get(kind, TEXT)), (108, y))
+            s.blit(self.txt(self.f_small, clock, DIM), (12, y))
 
     def draw_input(self):
         s = self.screen
-        top = WIN_H - INPUT_H
-        s.fill(PANEL, (0, top, WIN_W, INPUT_H))
-        if self.selected:
-            prompt = f"whisper to {self.selected.name} ›"
-        else:
-            prompt = "command ›"
-        p_img = self.f.render(prompt, True, GHOST)
-        s.blit(p_img, (10, top + 11))
-        cursor = "|" if (pygame.time.get_ticks() // 500) % 2 else ""
-        s.blit(self.f.render(self.input + cursor, True, TEXT), (20 + p_img.get_width(), top + 11))
+        top = self.WIN_H - self.INPUT_H
+        self.panel(pygame.Rect(0, top, self.WIN_W, self.INPUT_H))
+        prompt = f"whisper to {self.selected.name} ›" if self.selected else "command ›"
+        p_img = self.txt(self.f, prompt, GHOST)
+        s.blit(p_img, (12, top + 12))
+        cursor = "_" if (pygame.time.get_ticks() // 500) % 2 else ""
+        s.blit(self.txt(self.f, self.input + cursor, TEXT), (22 + p_img.get_width(), top + 12))
 
     # --- loop -------------------------------------------------------------
     def run(self, screenshot=None):

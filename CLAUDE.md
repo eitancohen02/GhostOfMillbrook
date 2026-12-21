@@ -19,6 +19,9 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
 - `millbrook/world.py`: turn loop, perception (sight blur, sound and walls), chatter and rumors, ghost whispers
 - `millbrook/crime.py`: scripted murderer, attacks, evidence, witnesses, police. `DECISION` marks where agents take over
 - `millbrook/ghost.py`: the person's commands; `millbrook/gui.py`: the pygame window (F2 reveals secrets)
+- `millbrook/pixelart.py`: procedural pixel art (no image files), oblique 3/4 view with cut-away buildings;
+  drawn at 10 art px per tile and scaled 2× or 3× (`--scale`, or `MILLBROOK_SCALE` for headless tests).
+  Sprites follow each resident's `look`, so witnesses' descriptions can be checked by eye.
 
 ## Conventions
 - Code decides what is true (moves, attack rolls, evidence); agents only decide what a character tries.

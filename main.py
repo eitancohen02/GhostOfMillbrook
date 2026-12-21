@@ -42,6 +42,7 @@ def main():
     ap.add_argument("--quiet", action="store_true", help="print less to the console")
     ap.add_argument("--kills", type=int, default=3, help="the murderer wins after this many kills")
     ap.add_argument("--no-murder", action="store_true", help="a peaceful town (no murderer)")
+    ap.add_argument("--scale", type=int, default=0, help="pixel size in the window: 2 or 3 (default: fit the screen)")
     ap.add_argument("--text", action="store_true", help="run in the terminal instead of a window")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)  # "path:frame", for testing the window
     args = ap.parse_args()
@@ -73,7 +74,7 @@ def main():
         if args.screenshot:
             path, _, frame = args.screenshot.rpartition(":")
             shot = (path, int(frame))
-        App(world, ghost, control, schedule).run(screenshot=shot)
+        App(world, ghost, control, schedule, scale=args.scale).run(screenshot=shot)
         reason = control.get("reason", "quit by the ghost")
         log.write("event", "world", f"The run ends ({reason}) at {world.clock_text()}.", cause=reason)
         log.close()
