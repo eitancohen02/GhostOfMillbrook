@@ -1,7 +1,8 @@
 """Ghost of Millbrook: prelab version (scripted residents, no AI).
 
-Run:  python3 main.py                      # interactive, type 'help'
-      python3 main.py --speed 0 --turns 600 --commands demo_commands.txt
+Run:  uv run main.py                       # graphical window
+      uv run main.py --text                # terminal only, type 'help'
+      uv run main.py --seed 7 --commands demo_commands.txt
 """
 
 import argparse
@@ -38,13 +39,15 @@ def main():
     ap.add_argument("--turns", type=int, default=0, help="stop after this many turns (0 = run until quit)")
     ap.add_argument("--commands", help="file of scheduled ghost commands, 'turn: command'")
     ap.add_argument("--quiet", action="store_true", help="print less to the console")
+    ap.add_argument("--text", action="store_true", help="run in the terminal instead of a window")
+    ap.add_argument("--screenshot", help=argparse.SUPPRESS)  # "path:frame", for testing the window
     args = ap.parse_args()
 
     seed = args.seed if args.seed is not None else int(time.time()) % 100000
     log = RunLog(ROOT / "logs")
 
     def echo(entry):
-        if args.quiet and entry["kind"] != "person":
+        if not args.text or (args.quiet and entry["kind"] != "person"):
             return
         if entry["kind"] in ECHO_KINDS or (entry["kind"] == "event" and entry["who"] == "world" and entry.get("cause") != "setup"):
             print(f"[{entry['clock']}] {entry['text']}", flush=True)
@@ -56,6 +59,20 @@ def main():
     schedule = read_commands(args.commands) if args.commands else {}
 
     print(f"Ghost of Millbrook — seed {seed}, logging to {log.path.relative_to(ROOT)}")
+    if not args.text:
+        from millbrook.gui import App
+        control["turns"] = args.turns
+        shot = None
+        if args.screenshot:
+            path, _, frame = args.screenshot.rpartition(":")
+            shot = (path, int(frame))
+        App(world, ghost, control, schedule).run(screenshot=shot)
+        reason = control.get("reason", "quit by the ghost")
+        log.write("event", "world", f"The run ends ({reason}) at {world.clock_text()}.", cause=reason)
+        log.close()
+        print(f"Log written to {log.path}")
+        return
+
     print("Type 'help' for ghost commands.\n")
 
     commands = queue.Queue()

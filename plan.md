@@ -34,7 +34,16 @@ JSON Lines log, one file per run, written a line at a time.
   name → appearance → "someone".
 - Sound: range minus 2 per wall in between; close = clear, far = muffled.
 
-### 1.4 The ghost (the person)
+### 1.4 The window (pygame)
+- An animated town map with smooth movement, day/night lighting (lamps and lit windows),
+  sleeping residents dimmed with a "z", and speech and thought bubbles.
+- Click a resident to see through their eyes: their hearing radius, lines to everyone
+  they can see, and labels blurred by distance; everyone else is faded.
+- A side panel with the selected resident (trait, job, plan, rumor, credibility, what
+  they see), an event feed, and a whisper box: type and press Enter to whisper.
+- Tab pauses, Up/Down change the speed, Esc deselects. `--text` runs without a window.
+
+### 1.5 The ghost (the person)
 - Commands typed while the world runs: `whisper <name> <text>`, `look <name>`
   (see through their eyes), `where <name>`, `who`, `map`, `pause`, `resume`,
   `speed <sec>`, `help`, `quit`.
@@ -43,21 +52,21 @@ JSON Lines log, one file per run, written a line at a time.
   police, curious goes to the place the whisper mentions. A sleeper only half-dreams it.
 - The rumor spreads by chat; listeners weigh the speaker's credibility.
 
-### 1.5 The log
+### 1.6 The log
 - `logs/run-YYYY-MM-DD-HH-MM.jsonl`, one JSON object per line, flushed immediately.
 - Every entry has `time`, `turn`, `clock`, `kind`, `who` and `text`, plus detail fields.
 - Kinds used now: event, perceive, message, think (scripted, `source: "script"`),
   person, error.
 
-### 1.6 Tool checks (separate scripts, in the venv)
+### 1.7 Tool checks (separate scripts, in the venv)
 - `checks/haiku_check.py`: one answer from `claude-haiku-5-5` through `claude-agent-sdk`.
 - `checks/d3_check.py`: one choice question to d3 through `ollama.systemone(...)`,
   printing the probability of each option.
 - Install Ollama ≥ 0.40.9 inside WSL, then `ollama pull d3:2b`.
 
-### 1.7 Run it
-- `python3 main.py` (interactive), or
-  `python3 main.py --speed 0 --turns 600 --commands demo_commands.txt` (repeatable).
+### 1.8 Run it
+- `uv run main.py` (window), `uv run main.py --text` (terminal), or
+  `uv run main.py --seed 7 --commands demo_commands.txt` (repeatable demo whispers).
 
 ---
 
