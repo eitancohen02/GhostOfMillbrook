@@ -31,6 +31,8 @@ PANEL_EDGE = (70, 62, 84)
 TEXT = (232, 226, 212)
 DIM = (150, 144, 134)
 GHOST = (186, 140, 255)
+SOUND_MS = 1800                      # how long a sound wave takes to spread and fade
+SOUND_C = {"a scream": (255, 90, 110), "a gunshot": (255, 170, 60)}
 
 JOB_C = {
     "officer": (90, 140, 240), "detective": (160, 130, 100), "barkeep": (60, 190, 180),
@@ -140,6 +142,7 @@ class App:
         self.feed = deque(maxlen=200)
         self.bubbles = {}         # name -> (text, color, expires_ms, thought, turn)
         self.rings = {}           # name -> (color, expires_ms, turn)
+        self.sounds = []          # (start_ms, color, loudness, {tile: distance after walls})
         self.selected = None
         self.reveal = False
         self.input = ""
@@ -167,6 +170,10 @@ class App:
         elif kind == "think" and not e.get("secret"):
             self.bubbles[who] = (e["text"].split(" ", 1)[1] if " " in e["text"] else e["text"],
                                  KIND_C["think"], now + BUBBLE_MS + 800, True, self.world.turn)
+        elif kind == "event" and e.get("cause") == "sound":
+            self.add_sound(e, now)
+        elif kind == "perceive" and e.get("how") == "heard":
+            self.rings[who] = (SOUND_C.get(e.get("sound"), (255, 120, 120)), now + 2000, self.world.turn)
         elif kind == "person" and e.get("action") == "whisper":
             self.rings[e["to"]] = (GHOST, now + 2500, self.world.turn)
         cause = str(e.get("cause", ""))
@@ -174,6 +181,33 @@ class App:
             kind == "event" and cause not in ("setup", "routine", "plan expired", "") and not cause.startswith("plan"))
         if show:
             self.feed.append((kind, e["clock"], e["text"], bool(e.get("secret"))))
+
+    def add_sound(self, e, now):
+        """Work out once how far the sound carries to each tile: distance, plus a cost per wall."""
+        town, (sx, sy), loud = self.world.town, e["pos"], e["loudness"]
+        reach, r = {}, int(loud) + 1
+        for y in range(max(0, sy - r), min(H, sy + r + 1)):
+            for x in range(max(0, sx - r), min(W, sx + r + 1)):
+                d = math.dist((sx, sy), (x, y))
+                if d > loud:
+                    continue
+                eff = d + e.get("wall_damping", 2.0) * town.walls_between((sx, sy), (x, y))
+                if eff <= loud:
+                    reach[(x, y)] = eff
+        self.sounds.append((now, SOUND_C.get(e.get("sound"), (255, 120, 120)), loud, reach))
+
+    def draw_sounds(self, fx, now):
+        """An expanding wave: tiles it has reached glow faintly, the wavefront brightly."""
+        self.sounds = [s for s in self.sounds if now - s[0] < SOUND_MS]
+        for start, color, loud, reach in self.sounds:
+            t = (now - start) / SOUND_MS
+            front = loud * min(1.0, t / 0.6)            # spreads in the first 60%, then fades
+            fade = 1.0 if t < 0.6 else 1 - (t - 0.6) / 0.4
+            for (x, y), eff in reach.items():
+                if eff > front:
+                    continue
+                alpha = 170 if front - eff < 1.2 and t < 0.6 else 40 + 50 * (1 - eff / (loud + 1))
+                fx.fill((*color, int(alpha * fade)), (x * T, y * T, T, T))
 
     # --- simulation -------------------------------------------------------
     def advance(self):
@@ -448,6 +482,7 @@ class App:
         fx = self.fx
         fx.fill((0, 0, 0, 0))
         now = pygame.time.get_ticks()
+        self.draw_sounds(fx, now)
         p = self.selected
         if p:
             ax, ay = self.art_pos(p)

@@ -265,18 +265,22 @@ class Crime:
     def noise(self, pos, loudness, what, exclude):
         w = self.world
         where = w.town.place_name(pos)
+        hearers = []
         for p in w.living():
             if p in exclude or p.arrested:
                 continue
             d = math.dist(pos, p.pos)
             eff = d + WALL_DAMPING * w.town.walls_between(pos, p.pos)
-            if eff > loudness:
-                continue
-            woke = False
-            if p.asleep:
-                if eff > loudness / 2:
-                    continue
-                p.asleep, woke = False, True
+            if eff > loudness or (p.asleep and eff > loudness / 2):
+                continue  # too far, or too faint to wake a sleeper
+            hearers.append((p, eff))
+        w.log.write("event", "world", f"{what[0].upper() + what[1:]} rings out in {where}; "
+                    f"{len(hearers)} {'person hears' if len(hearers) == 1 else 'people hear'} it.",
+                    cause="sound", sound=what, place=where, pos=list(pos), loudness=loudness,
+                    wall_damping=WALL_DAMPING, heard_by=[p.name for p, _ in hearers])
+        for p, eff in hearers:
+            woke = p.asleep
+            p.asleep = False
             clear = eff <= CLEAR_RANGE * 2
             src = f"from {where}" if clear else "somewhere nearby"
             w.log.write("perceive", p.name, f"{p.name} {'wakes to' if woke else 'hears'} {what} {src}.",
