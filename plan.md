@@ -71,7 +71,8 @@ JSON Lines log, one file per run, written a line at a time.
   suspects by how many clues they fit, and arrest a single top suspect. Innocents are held
   for 12 hours, then cleared. The run ends when the murderer is arrested or has killed N.
 - The murderer's own actions are `secret` in the log and hidden in the window
-  (F2 reveals them). Marked `DECISION` in the code: the places an agent takes over.
+  (F2 reveals them). Every choice (whisper, rumor, noise, body, news, weapon, hunt, arrest) is a question put to the
+  resident's mind (`millbrook/minds.py`); `ScriptedMind` answers it now, and a lab mind replaces it per character.
 
 ### 1.7 The log
 - `logs/run-YYYY-MM-DD-HH-MM.jsonl`, one JSON object per line, flushed immediately.

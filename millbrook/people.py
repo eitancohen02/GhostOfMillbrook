@@ -83,6 +83,7 @@ class Person:
     arrested: bool = False
     weapon: str = None               # kind of weapon carried, if any
     sightings: list = field(default_factory=list)  # night sightings: (turn, label, pos, actual)
+    mind: object = None              # decides for them: see minds.py
 
     def shown_activity(self, reveal=False):
         """What an onlooker (or the ghost) sees them doing: secret plans get a cover story."""

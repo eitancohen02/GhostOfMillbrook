@@ -1,13 +1,17 @@
-"""Scripted crime: a hidden murderer, weapons, attacks, evidence, sound, witnesses and the police.
+"""Crime: a hidden murderer, weapons, attacks, evidence, sound, witnesses and the police.
 
-Everything here is plain code for now. In the lab, the decisions marked DECISION become
-agent calls (the murderer's choices, the police's reasoning), and the rules stay code.
+Code here decides what is true (who can see whom, whether an attack kills, what evidence
+is left). The choices (which weapon, whom to hunt, how to react to a scream, whether to
+report, whom to arrest) are questions put to each resident's mind (see minds.py), so the
+lab can hand them to d3 or Claude without touching this file. Choosing the murderer and
+motive at setup is still code: the manager agent's job in the lab.
 """
 
 import math
 from collections import Counter
 from dataclasses import dataclass, field
 
+from .minds import Question, nearest_first
 from .people import Plan
 from .world import CLEAR_RANGE, WALL_DAMPING
 
@@ -68,6 +72,7 @@ class Crime:
         self.kill_sites = []          # (turn, pos, victim)
         self.last_attack = -10 ** 9
         self.prey = None
+        self.ask_again = 0            # a mind that says "not now" is asked again later
         self.evidence = []
         self.items = []
         for kind, place in [("knife", "Bakery"), ("knife", "Tavern"), ("hammer", "Smithy")]:
@@ -112,35 +117,42 @@ class Crime:
         night = minute >= HUNT_START or minute < HUNT_END
         action = m.plan.action if m.plan else None
 
-        # DECISION: get a weapon during the day
-        if not m.weapon and not night and 8 * 60 <= minute < 20 * 60 and action is None:
+        # the murderer's mind decides: get a weapon during the day
+        if not m.weapon and not night and 8 * 60 <= minute < 20 * 60 and action is None and w.turn >= self.ask_again:
             free = [i for i in self.items if i.pos and not i.holder]
             if free:
-                item = min(free, key=lambda i: math.dist(i.pos, m.pos))
-                place = w.town.place_name(item.pos)
-                w._set_plan(m, Plan("fetch", place, w.turn + 150, f"get the {item.kind} from {item.origin}",
-                                    action="fetch", payload=item, tile=item.pos, secret=True))
-                self.secret("think", m.name, f"{m.name} decides to take the {item.kind} from {item.origin}.",
-                            source="script", reasoning=f"needs a weapon; {m.name} {self.motive}",
-                            feeling="cold")
+                options = {f"take:{k}": f"the {i.kind} from {i.origin}" for k, i in enumerate(free)}
+                options["wait"] = "not now"
+                distances = {f"take:{k}": round(math.dist(i.pos, m.pos), 1) for k, i in enumerate(free)}
+                q = Question("weapon", "I need a weapon, and I know where some are kept.", options,
+                             {"distances": distances, "motive": self.motive, "target": self.target.name}, secret=True)
+                choice = w.ask(m, q).choice
+                if choice == "wait":
+                    self.ask_again = w.turn + 60
+                else:
+                    item = free[int(choice.split(":")[1])]
+                    place = w.town.place_name(item.pos)
+                    w._set_plan(m, Plan("fetch", place, w.turn + 150, f"get the {item.kind} from {item.origin}",
+                                        action="fetch", payload=item, tile=item.pos, secret=True))
 
-        # DECISION: hunt at night, one attack per night
-        if night and self.kills < self.max_kills and w.turn - self.last_attack > 600 and action not in ("hunt", "flee"):
+        # the murderer's mind decides: hunt at night (one attack per night), and whom
+        if (night and self.kills < self.max_kills and w.turn - self.last_attack > 600
+                and action not in ("hunt", "flee") and w.turn >= self.ask_again):
             self.prey = self._choose_prey()
             if self.prey:
                 until = w.turn + ((HUNT_END - minute) % (24 * 60))
                 w._set_plan(m, Plan("hunt", "street", until, "prowl the night", action="hunt",
                                     tile=self.prey.pos, secret=True))
-                self.secret("think", m.name, f"{m.name} slips out into the night, looking for {self.prey.name}.",
-                            source="script", reasoning=f"{self.prey.name} is the one tonight", feeling="tense",
-                            weapon=m.weapon or "fist")
                 return
+            self.ask_again = w.turn + 60
 
         if action == "hunt":
             prey = self.prey
             if not prey or not prey.alive or prey.arrested:
                 self.prey = prey = self._choose_prey()
                 if not prey:
+                    m.plan = None
+                    m.current = None
                     return
             if m.target != prey.pos:
                 m.plan.tile = m.target = prey.pos
@@ -152,11 +164,24 @@ class Crime:
                     self._attack(m, prey)
 
     def _choose_prey(self):
+        """Ask the murderer's mind whom to hunt tonight (or nobody)."""
         w, m = self.world, self.murderer
-        if self.target.alive and not self.target.arrested:
-            return self.target
-        options = [p for p in w.living() if p is not m and p.job not in POLICE and not p.arrested]
-        return min(options, key=lambda p: math.dist(p.pos, m.pos)) if options else None
+        civilians = [p for p in w.living() if p is not m and p.job not in POLICE and not p.arrested]
+        candidates = nearest_first(m, civilians)
+        if self.target in civilians and self.target not in candidates:
+            candidates.insert(0, self.target)
+        if not candidates:
+            return None
+        options = {f"hunt:{p.name}": f"{p.name}, {p.look}, now in {w.town.place_name(p.pos)}"
+                   + (" (the one I hate)" if p is self.target else "") for p in candidates}
+        options["stay_home"] = "not tonight"
+        q = Question("hunt", "It is night. Whom do I go after?", options,
+                     {"target": self.target.name if self.target.alive else None, "motive": self.motive,
+                      "weapon": m.weapon or "fist", "kills": self.kills,
+                      "distances": {f"hunt:{p.name}": round(math.dist(p.pos, m.pos), 1) for p in candidates}},
+                     secret=True)
+        choice = w.ask(m, q).choice
+        return None if choice == "stay_home" else w.by_name[choice.split(":", 1)[1].lower()]
 
     def _on_fetch(self, m, plan):
         w, item = self.world, plan.payload
@@ -263,19 +288,17 @@ class Crime:
         w = self.world
         if p is self.murderer:
             return
-        if p.trait in ("curious", "dutiful") or p.job in POLICE:
-            if pos:
-                w._set_plan(p, Plan("check", "street", w.turn + 45, f"find out what the {what.split()[-1]} was",
-                                    action="check_noise", tile=pos))
-                w.log.write("think", p.name, f"{p.name} goes to see what happened.",
-                            source="script", reasoning=f"{what} means someone needs help", feeling="alarmed")
-        elif p.trait == "nervous":
+        options = {"hide": "lock the door and hide", "ignore": "carry on"}
+        if pos:
+            options["investigate"] = f"go to {w.town.place_name(pos)} and see what happened"
+        where = f"from {w.town.place_name(pos)}" if pos else "somewhere nearby"
+        q = Question("noise", f"I hear {what} {where}.", options, {"sound": what, "place": w.town.place_name(pos) if pos else None})
+        choice = w.ask(p, q).choice
+        if choice == "investigate":
+            w._set_plan(p, Plan("check", "street", w.turn + 45, f"find out what the {what.split()[-1]} was",
+                                action="check_noise", tile=pos))
+        elif choice == "hide":
             w._set_plan(p, Plan("hide", p.home, w.turn + 90, "hide at home after hearing " + what))
-            w.log.write("think", p.name, f"{p.name} locks the door and hides.",
-                        source="script", reasoning="it is not safe out there", feeling="afraid")
-        else:
-            w.log.write("think", p.name, f"{p.name} tells themself it was just drunks from the tavern.",
-                        source="script", reasoning="nothing ever happens here", feeling="uneasy")
 
     def _on_check_noise(self, p, plan):
         plan.done, plan.until_turn = True, min(plan.until_turn, self.world.turn + 10)
@@ -329,31 +352,34 @@ class Crime:
         if p.job in POLICE:
             self._add_clue("body", f"{p.name} found the body of {body.victim} in {place}.", body=body, by=p.name)
             return
-        self.noise(p.pos, SCREAM, "a scream", exclude=[p])
-        if p.trait == "nervous":
+        self.noise(p.pos, SCREAM, "a scream", exclude=[p])   # nobody chooses to scream
+        q = Question("body", f"I just found {body.victim} dead in {place}.",
+                     {"report": "run to the police station", "flee": "run home"},
+                     {"victim": body.victim, "place": place})
+        if w.ask(p, q).choice == "flee":
             w._set_plan(p, Plan("flee", p.home, w.turn + 120, "run home in terror"))
         else:
             w._set_plan(p, Plan("report", "Police Station", w.turn + REPORT_PATIENCE, f"report the body of {body.victim}",
                                 action="report_crime", payload={"kind": "body", "body": body}))
-        w.log.write("think", p.name, f"{p.name} is horrified.", source="script",
-                    reasoning=f"{body.victim} is dead, someone did this", feeling="horrified")
         self.on_news(p, news)
 
     def on_news(self, p, text):
         """When someone learns of a murder, they may remember what they saw that night."""
         w = self.world
-        if "found dead" not in text or p.trait == "nervous" or p.arrested or p is self.murderer:
+        if "found dead" not in text or p.arrested or p is self.murderer:
             return
         for turn, pos, victim in self.kill_sites:
             useful = [s for s in p.sightings if turn - 180 <= s[0] <= turn + 30 and math.dist(s[2], pos) <= 14]
             if useful and not (p.plan and p.plan.action == "report_crime"):
                 s = useful[-1]
-                w._set_plan(p, Plan("report", "Police Station", w.turn + REPORT_PATIENCE, "tell the police what they saw",
-                                    action="report_crime",
-                                    payload={"kind": "sighting", "label": s[1], "turn": s[0],
-                                             "place": w.town.place_name(s[2])}))
-                w.log.write("think", p.name, f"{p.name} remembers seeing {s[1]} out that night.",
-                            source="script", reasoning="it might matter to the police", feeling="anxious")
+                place = w.town.place_name(s[2])
+                q = Question("news", f"{text} That night I saw {s[1]} out in {place}.",
+                             {"report": "tell the police what I saw", "keep_quiet": "keep it to myself"},
+                             {"label": s[1], "place": place, "victim": victim})
+                if w.ask(p, q).choice == "report":
+                    w._set_plan(p, Plan("report", "Police Station", w.turn + REPORT_PATIENCE, "tell the police what they saw",
+                                        action="report_crime",
+                                        payload={"kind": "sighting", "label": s[1], "turn": s[0], "place": place}))
                 return
 
     # --- the police -----------------------------------------------------------
@@ -436,11 +462,11 @@ class Crime:
                         source="script", reasoning="the killer was careful", feeling="frustrated")
 
     def _reason(self, why):
-        """DECISION (police agent in the lab): weigh the clues, and arrest when sure.
+        """Score the clues, then ask the investigator's mind whether to arrest anyone.
 
         Each clue names the people it fits; a suspect scores one point per clue they fit
-        (three for DNA or a victim naming them). The police arrest a single top suspect
-        once they fit at least two clues, or at once on a strong clue."""
+        (three for DNA or a victim naming them). The scripted mind arrests a single top
+        suspect once they have at least two points."""
         w = self.world
         if self.arrest_target:
             return
@@ -458,15 +484,20 @@ class Crime:
             w.log.write("think", "police", f"The police now suspect {', '.join(top)} most (fits {best} point{'s' * (best > 1)} of evidence).",
                         source="script", reasoning=why, feeling="determined",
                         scores=dict(scores.most_common(8)))
-        if len(top) == 1 and best >= 2:
-            name = top[0]
+        inv = self.investigator()
+        if not inv:
+            return
+        ranked = scores.most_common(5)
+        options = {f"arrest:{n}": f"arrest {n} (fits {s} point{'s' * (s > 1)} of evidence)" for n, s in ranked}
+        options["wait"] = "gather more evidence first"
+        q = Question("arrest", f"The clues so far point at: {', '.join(f'{n} ({s})' for n, s in ranked)}.",
+                     options, {"scores": dict(ranked), "clues": [c["text"] for c in self.clues], "why": why})
+        choice = w.ask(inv, q).choice
+        if choice.startswith("arrest:"):
+            name = choice.split(":", 1)[1]
             self.arrest_target = w.by_name[name.lower()]
-            inv = self.investigator()
-            if inv:
-                w._set_plan(inv, Plan("arrest", "street", w.turn + 300, f"arrest {name}",
-                                      action="arrest", tile=self.arrest_target.pos))
-                w.log.write("think", inv.name, f"{inv.name} sets out to arrest {name}.",
-                            source="script", reasoning=why, feeling="resolute")
+            w._set_plan(inv, Plan("arrest", "street", w.turn + 300, f"arrest {name}",
+                                  action="arrest", tile=self.arrest_target.pos))
 
     def _police_turn(self):
         w = self.world

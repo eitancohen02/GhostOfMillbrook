@@ -3,6 +3,7 @@
 import math
 import random
 
+from .minds import Question, ScriptedMind
 from .people import Plan, populate
 from .town import DAY_END, DAY_START, Town
 
@@ -52,6 +53,9 @@ class World:
         self.finished = None        # set to a reason when the run should end
         self.arrival_hooks = {}     # plan.action -> callable(person, plan)
         self.crime = None
+        self.fallback_mind = ScriptedMind()
+        for p in self.people:
+            p.mind = ScriptedMind()
         self._sync_clock()
         self.log.write("event", "world", f"Millbrook wakes: a run begins with {len(self.people)} residents.",
                        seed=seed, residents=len(self.people))
@@ -276,22 +280,33 @@ class World:
     def _weigh_rumor(self, listener, speaker):
         if listener.rumor == speaker.rumor:
             return
-        doubts = listener.trait == "skeptical" or speaker.credibility < 0.5
-        if doubts:
-            verdict = ("wonders if they are losing their mind" if speaker.rumor_from == "voice"
-                       else "dismisses it as idle gossip")
-            self.log.write("think", listener.name,
-                           f"{listener.name} doesn't believe {speaker.name} and {verdict}.",
-                           source="script", reasoning=f"trait {listener.trait}, {speaker.name}'s credibility {speaker.credibility:.2f}",
-                           feeling="uneasy", about=speaker.name)
-        else:
+        q = Question("rumor", f"{speaker.name} tells me: '{speaker.rumor}'",
+                     {"believe": "believe it and pass it on", "doubt": "don't believe it"},
+                     {"speaker": speaker.name, "credibility": round(speaker.credibility, 2),
+                      "from_voice": speaker.rumor_from == "voice", "rumor": speaker.rumor})
+        if self.ask(listener, q).choice == "believe":
             listener.rumor, listener.rumor_from, listener.told = speaker.rumor, speaker.name, set()
             if self.crime:
                 self.crime.on_news(listener, speaker.rumor)
-            self.log.write("think", listener.name,
-                           f"{listener.name} believes {speaker.name} and will pass the story on.",
-                           source="script", reasoning=f"trusts {speaker.name} (credibility {speaker.credibility:.2f})",
-                           feeling="intrigued", rumor=speaker.rumor)
+
+    # --- minds --------------------------------------------------------------------
+    def ask(self, p, q):
+        """Ask a resident's mind a question; log its thought; fall back to the script on failure."""
+        mind = p.mind or self.fallback_mind
+        try:
+            a = mind.decide(p, q, self)
+            if a.choice not in q.options:
+                raise ValueError(f"chose '{a.choice}', which is not one of {sorted(q.options)}")
+        except Exception as e:  # a model call failed or answered nonsense: the character falls back to its script
+            self.log.write("error", p.name, f"{p.name}'s mind failed on a {q.kind} question; scripted rules decide instead.",
+                           error=f"{type(e).__name__}: {e}", fallback="script", mind=mind.source)
+            mind = self.fallback_mind
+            a = mind.decide(p, q, self)
+        if a.thought:
+            self.log.write("think", p.name, a.thought, source=mind.source, reasoning=a.reasoning,
+                           feeling=a.feeling, question=q.kind, choice=a.choice,
+                           **({"secret": True} if q.secret else {}))
+        return a
 
     # --- the ghost ------------------------------------------------------------
     def whisper(self, target, text):
@@ -309,38 +324,27 @@ class World:
             return
         self.log.write("perceive", target.name, f"{target.name} hears a voice from nowhere: \"{text}\"",
                        how="whispered", source="ghost", content=text)
-        trait = target.trait
-        if trait == "skeptical":
-            self.log.write("think", target.name, f"{target.name} shrugs the voice off as tiredness.",
-                           source="script", reasoning="voices are not real", feeling="annoyed")
-        elif trait == "credulous":
+        place = self._mentioned_place(text)
+        options = {"ignore": "dismiss it", "believe": "believe it and tell friends",
+                   "hide": "hurry home and hide for an hour", "wander": "look around for whoever spoke"}
+        if target.job not in ("officer", "detective"):
+            options["report"] = "go and tell the police"
+        if place:
+            options["investigate"] = f"go and see what is at the {place}"
+        q = Question("whisper", f"A voice from nowhere whispers to me: '{text}'", options, {"text": text, "place": place})
+        choice = self.ask(target, q).choice
+        if choice == "believe":
             target.rumor, target.rumor_from, target.told = text, "voice", set()
-            self.log.write("think", target.name, f"{target.name} believes the voice and wants to tell friends.",
-                           source="script", reasoning="the voice must know something", feeling="excited")
-        elif trait == "nervous":
+        elif choice == "hide":
             self._set_plan(target, Plan("hide", target.home, self.turn + 60, "hide at home after hearing a voice"))
-            self.log.write("think", target.name, f"{target.name} is frightened and hurries home.",
-                           source="script", reasoning="something unnatural is happening", feeling="afraid")
-        elif trait == "dutiful":
-            if target.job in ("officer", "detective"):
-                self.log.write("think", target.name, f"{target.name}, an officer, makes a note of the voice and keeps working.",
-                               source="script", reasoning="duty first", feeling="unsettled")
-            else:
-                self._set_plan(target, Plan("report", "Police Station", self.turn + 90,
-                                            "report the voice to the police", action="report", payload=text))
-                self.log.write("think", target.name, f"{target.name} decides the police should know about this.",
-                               source="script", reasoning="it is my duty to report strange things", feeling="worried")
-        elif trait == "curious":
-            place = self._mentioned_place(text)
-            if place:
-                self._set_plan(target, Plan("investigate", place, self.turn + 60,
-                                            f"see what is at the {place}", action="investigate"))
-                self.log.write("think", target.name, f"{target.name} wants to see what is at the {place}.",
-                               source="script", reasoning=f"the voice mentioned the {place}", feeling="curious")
-            else:
-                self._set_plan(target, Plan("wander", "street", self.turn + 30, "look for the source of the voice"))
-                self.log.write("think", target.name, f"{target.name} wanders off looking for whoever spoke.",
-                               source="script", reasoning="there must be someone hiding nearby", feeling="curious")
+        elif choice == "report":
+            self._set_plan(target, Plan("report", "Police Station", self.turn + 90,
+                                        "report the voice to the police", action="report", payload=text))
+        elif choice == "investigate":
+            self._set_plan(target, Plan("investigate", place, self.turn + 60,
+                                        f"see what is at the {place}", action="investigate"))
+        elif choice == "wander":
+            self._set_plan(target, Plan("wander", "street", self.turn + 30, "look for the source of the voice"))
 
     def _mentioned_place(self, text):
         low = text.lower()
