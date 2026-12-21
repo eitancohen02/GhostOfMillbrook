@@ -48,8 +48,10 @@ class Plan:
     until_turn: int
     reason: str
     action: str = ""          # what to do on arrival: "report", "investigate", ...
-    payload: str = ""
+    payload: object = ""
     done: bool = False
+    tile: tuple = None        # exact destination, if not a random tile of `place`
+    secret: bool = False      # hidden from the person's view (the murderer's plans)
 
 
 @dataclass
@@ -72,7 +74,17 @@ class Person:
     rumor_from: str = None           # "voice" or the name of who told them
     told: set = field(default_factory=set)   # who they already passed the rumor to
     asleep: bool = False
+    alive: bool = True
+    injured: bool = False
+    arrested: bool = False
+    weapon: str = None               # kind of weapon carried, if any
+    sightings: list = field(default_factory=list)  # night sightings: (turn, label, pos, actual)
 
+    def height(self):
+        return self.look.split()[1]
+
+    def clothes(self):
+        return self.look.split(" in a ", 1)[1]
     def routine_entry(self, minute_of_day):
         chosen = self.routine[0]
         for e in self.routine:
@@ -128,7 +140,6 @@ def populate(town, rng):
     rng.shuffle(names)
     homes = [b.name for b in town.buildings.values() if b.kind == "home"]
     workshops = ["Smithy", "Market", "Bakery"]
-    looks = set()
     people = []
     patrol_given = False
     for job, work, count, _, _ in JOBS:
@@ -139,11 +150,8 @@ def populate(town, rng):
                 work_place = rng.choice(workshops)
             else:
                 work_place = work or ""
-            while True:
-                look = f"a {rng.choice(HEIGHTS)} figure in a {rng.choice(COLORS)} {rng.choice(GARMENTS)}"
-                if look not in looks:
-                    looks.add(look)
-                    break
+            # looks are not unique on purpose: two people may fit a witness's description
+            look = f"a {rng.choice(HEIGHTS)} figure in a {rng.choice(COLORS)} {rng.choice(GARMENTS)}"
             patrol = job == "officer" and not patrol_given
             patrol_given = patrol_given or patrol
             start = rng.choice(town.buildings[home].tiles)

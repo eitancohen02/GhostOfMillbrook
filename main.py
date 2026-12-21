@@ -12,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 
+from millbrook.crime import Crime
 from millbrook.ghost import Ghost
 from millbrook.runlog import RunLog
 from millbrook.world import World
@@ -39,6 +40,8 @@ def main():
     ap.add_argument("--turns", type=int, default=0, help="stop after this many turns (0 = run until quit)")
     ap.add_argument("--commands", help="file of scheduled ghost commands, 'turn: command'")
     ap.add_argument("--quiet", action="store_true", help="print less to the console")
+    ap.add_argument("--kills", type=int, default=3, help="the murderer wins after this many kills")
+    ap.add_argument("--no-murder", action="store_true", help="a peaceful town (no murderer)")
     ap.add_argument("--text", action="store_true", help="run in the terminal instead of a window")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)  # "path:frame", for testing the window
     args = ap.parse_args()
@@ -47,13 +50,17 @@ def main():
     log = RunLog(ROOT / "logs")
 
     def echo(entry):
-        if not args.text or (args.quiet and entry["kind"] != "person"):
+        if not args.text or entry.get("secret") or (args.quiet and entry["kind"] != "person"):
             return
-        if entry["kind"] in ECHO_KINDS or (entry["kind"] == "event" and entry["who"] == "world" and entry.get("cause") != "setup"):
+        cause = str(entry.get("cause", ""))
+        if entry["kind"] in ECHO_KINDS or (entry["kind"] == "event" and cause not in ("setup", "routine")
+                                           and not cause.startswith("plan")):
             print(f"[{entry['clock']}] {entry['text']}", flush=True)
 
     log.listeners.append(echo)
     world = World(log, seed)
+    if not args.no_murder:
+        Crime(world, max_kills=args.kills)
     ghost = Ghost(world)
     control = {"paused": False, "speed": args.speed, "running": True}
     schedule = read_commands(args.commands) if args.commands else {}
@@ -99,6 +106,9 @@ def main():
             world.step()
             if world.minute_of_day % 60 == 0 and not args.quiet:
                 print(f"-- {world.clock_text()} --", flush=True)
+            if world.finished:
+                reason = world.finished
+                break
             if args.turns and world.turn >= args.turns:
                 reason = f"reached {args.turns} turns"
                 break

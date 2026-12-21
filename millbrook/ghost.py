@@ -77,7 +77,8 @@ class Ghost:
                 here = w.town.place_name(p.pos)
                 if place and place not in here.lower():
                     continue
-                state = "asleep" if p.asleep else (p.current[0] if p.current else "?")
+                state = ("DEAD" if not p.alive else "arrested" if p.arrested else
+                         "asleep" if p.asleep else (p.current[0] if p.current else "?"))
                 rows.append(f"  {p.name:<9} {p.job:<10} {p.trait:<10} {here:<15} {state}")
             self.out("\n".join(rows) or "nobody there")
         elif cmd == "map":

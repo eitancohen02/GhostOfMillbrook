@@ -47,6 +47,7 @@ KIND_C = {
 
 COMMANDS = {"whisper", "look", "where", "who", "map", "pause", "resume", "speed", "help", "quit"}
 BUBBLE_MS = 2600
+BUBBLE_TURNS = 12
 
 
 def wrap(font, text, width):
@@ -89,6 +90,7 @@ class App:
         self.bubbles = {}         # name -> (text, color, expires_ms, thought)
         self.rings = {}           # name -> (color, expires_ms)
         self.selected = None
+        self.reveal = False
         self.input = ""
         self.prev_pos = {p.name: p.pos for p in world.people}
         self.last_step = time.monotonic()
@@ -101,25 +103,25 @@ class App:
     # --- log and feed -----------------------------------------------------
     def ui_line(self, text):
         for line in str(text).splitlines():
-            self.feed.append(("ui", self.world.clock_text(), line))
+            self.feed.append(("ui", self.world.clock_text(), line, False))
 
     def on_log(self, e):
         now = pygame.time.get_ticks()
         kind, who = e["kind"], e["who"]
         if kind == "message":
-            self.bubbles[who] = (e.get("line", e["text"]), TEXT, now + BUBBLE_MS, False)
+            self.bubbles[who] = (e.get("line", e["text"]), TEXT, now + BUBBLE_MS, False, self.world.turn)
             for name in e.get("overheard_clearly", []):
-                self.rings[name] = ((250, 220, 90), now + 1200)
-        elif kind == "think":
+                self.rings[name] = ((250, 220, 90), now + 1200, self.world.turn)
+        elif kind == "think" and not e.get("secret"):
             self.bubbles[who] = (e["text"].split(" ", 1)[1] if " " in e["text"] else e["text"],
-                                 KIND_C["think"], now + BUBBLE_MS + 800, True)
+                                 KIND_C["think"], now + BUBBLE_MS + 800, True, self.world.turn)
         elif kind == "person" and e.get("action") == "whisper":
-            self.rings[e["to"]] = (GHOST, now + 2500)
+            self.rings[e["to"]] = (GHOST, now + 2500, self.world.turn)
+        cause = str(e.get("cause", ""))
         show = kind in ("message", "think", "person", "error") or (
-            kind == "event" and (who == "world" and e.get("cause") != "setup" or str(e.get("cause", "")).startswith("plan")
-                                 or e.get("cause") in ("whisper", "plan expired")))
+            kind == "event" and cause not in ("setup", "routine", "plan expired", "") and not cause.startswith("plan"))
         if show:
-            self.feed.append((kind, e["clock"], e["text"]))
+            self.feed.append((kind, e["clock"], e["text"], bool(e.get("secret"))))
 
     # --- static map -------------------------------------------------------
     def _draw_static_map(self):
@@ -171,6 +173,9 @@ class App:
 
     # --- simulation -------------------------------------------------------
     def advance(self):
+        if self.world.finished:
+            self.control["paused"] = True
+            self.control["reason"] = self.world.finished
         if self.control["paused"]:
             self.last_step = time.monotonic()
             return
@@ -187,6 +192,8 @@ class App:
             self.prev_pos = {p.name: p.pos for p in self.world.people}
             self.world.step()
             self.last_step = time.monotonic()
+            if self.world.finished:
+                break
             limit = self.control.get("turns", 0)
             if limit and self.world.turn >= limit:
                 self.control["running"] = False
@@ -210,7 +217,7 @@ class App:
             mx, my = ev.pos
             if mx < MAP_W and HUD_H <= my < HUD_H + MAP_H:
                 best, best_d = None, TILE * 0.9
-                for p in self.world.people:
+                for p in self.world.living():
                     x, y = self.draw_pos(p)
                     d = math.hypot(mx - x, my - y)
                     if d < best_d:
@@ -231,6 +238,11 @@ class App:
                     self.input = ""
                 else:
                     self.selected = None
+            elif ev.key == pygame.K_F2:
+                self.reveal = not self.reveal
+                self.ui_line("Secrets revealed: the murderer is outlined in red." if self.reveal else "Secrets hidden.")
+            elif ev.key == pygame.K_TAB and self.world.finished:
+                pass
             elif ev.key == pygame.K_TAB:
                 self.control["paused"] = not self.control["paused"]
             elif ev.key == pygame.K_UP:
@@ -259,6 +271,7 @@ class App:
         overlay = self._night_overlay()
         if overlay:
             s.blit(overlay, (0, HUD_H))
+        self.draw_evidence()
         self.draw_perception()
         self.draw_people()
         self.draw_bubbles()
@@ -266,6 +279,7 @@ class App:
         self.draw_side()
         self.draw_feed()
         self.draw_input()
+        self.draw_banner()
         pygame.display.flip()
 
     def draw_perception(self):
@@ -288,7 +302,10 @@ class App:
         seen = {}
         if self.selected:
             seen = {o.name: label for _, label, o in self.world.visible_to(self.selected)}
-        for p in self.world.people:
+        if self.selected and not self.selected.alive:
+            self.selected = None
+        crime = self.world.crime
+        for p in self.world.living():
             x, y = self.draw_pos(p)
             color = JOB_C.get(p.job, (200, 200, 200))
             faded = self.selected is not None and p is not self.selected and p.name not in seen
@@ -297,11 +314,18 @@ class App:
             if faded:
                 color = tuple(int(c * 0.35 + 20) for c in color)
             ring = self.rings.get(p.name)
-            if ring and ring[1] > now:
+            if ring and ring[1] > now and self.world.turn - ring[2] <= BUBBLE_TURNS:
                 pulse = 3 + 2 * math.sin(now / 120)
                 pygame.draw.circle(s, ring[0], (x, y), TILE * 0.5 + pulse, 2)
             pygame.draw.circle(s, (15, 15, 15), (x, y), TILE * 0.38 + 1)
             pygame.draw.circle(s, color, (x, y), TILE * 0.38)
+            if p.injured:
+                pygame.draw.circle(s, (220, 40, 40), (x, y), TILE * 0.38, 2)
+            if p.arrested:
+                for dx in (-5, 0, 5):
+                    pygame.draw.line(s, (200, 200, 210), (x + dx, y - 9), (x + dx, y + 9), 2)
+            if self.reveal and crime and p is crime.murderer:
+                pygame.draw.circle(s, (255, 30, 30), (x, y), TILE * 0.62, 3)
             if p.rumor:
                 pygame.draw.circle(s, GHOST, (x + 6, y - 6), 3)
             if p.asleep:
@@ -312,7 +336,7 @@ class App:
             elif p.name in seen and seen[p.name] != "someone":
                 self._label(seen[p.name], x, y + 11, (250, 230, 160))
         mx, my = pygame.mouse.get_pos()
-        for p in self.world.people:
+        for p in self.world.living():
             x, y = self.draw_pos(p)
             if math.hypot(mx - x, my - y) < TILE * 0.5:
                 self._label(f"{p.name} ({p.job})", x, y - 22, (255, 255, 255))
@@ -328,8 +352,8 @@ class App:
     def draw_bubbles(self):
         now = pygame.time.get_ticks()
         by_name = {p.name: p for p in self.world.people}
-        for name, (text, color, expires, thought) in list(self.bubbles.items()):
-            if expires < now or name not in by_name:
+        for name, (text, color, expires, thought, turn) in list(self.bubbles.items()):
+            if expires < now or name not in by_name or self.world.turn - turn > BUBBLE_TURNS:
                 del self.bubbles[name]
                 continue
             x, y = self.draw_pos(by_name[name])
@@ -346,6 +370,38 @@ class App:
                 pygame.draw.polygon(self.screen, fill, [(x - 4, by + h), (x + 4, by + h), (x, by + h + 6)])
             self.screen.blit(img, (bx + 6, by + 4))
 
+    def draw_evidence(self):
+        crime = self.world.crime
+        if not crime:
+            return
+        s = self.screen
+        for ev in crime.evidence:
+            if ev.details.get("removed"):
+                continue
+            x = ev.pos[0] * TILE + TILE / 2
+            y = HUD_H + ev.pos[1] * TILE + TILE / 2
+            if ev.kind == "blood":
+                for dx, dy, r in ((-4, 3, 6), (5, -2, 4), (2, 6, 3)):
+                    pygame.draw.circle(s, (120, 10, 15), (x + dx, y + dy), r)
+            elif ev.kind == "body":
+                pygame.draw.line(s, (230, 40, 40), (x - 7, y - 7), (x + 7, y + 7), 3)
+                pygame.draw.line(s, (230, 40, 40), (x - 7, y + 7), (x + 7, y - 7), 3)
+                self._label(ev.victim + ("" if ev.found else " (not found yet)"), x, y + 10, (255, 140, 130))
+            elif ev.kind == "weapon":
+                pygame.draw.line(s, (210, 210, 220), (x + 2, y - 8), (x + 10, y - 2), 3)
+
+    def draw_banner(self):
+        if not self.world.finished:
+            return
+        text = f"The run is over: {self.world.finished}."
+        img = self.f_big.render(text, True, (255, 255, 255))
+        w, h = img.get_width() + 40, img.get_height() + 24
+        x, y = (MAP_W - w) / 2, HUD_H + 20
+        box = pygame.Surface((w, h), pygame.SRCALPHA)
+        box.fill((120, 20, 20, 220))
+        self.screen.blit(box, (x, y))
+        self.screen.blit(img, (x + 20, y + 12))
+
     def draw_hud(self):
         s = self.screen
         s.fill(PANEL, (0, 0, WIN_W, HUD_H))
@@ -353,7 +409,7 @@ class App:
         state = "PAUSED" if self.control["paused"] else (
             "fastest" if self.control["speed"] <= 0 else f"{self.control['speed']:.2f}s / minute")
         s.blit(self.f.render(f"turn {self.world.turn}   {state}", True, DIM), (180, 10))
-        hint = "click a resident · type + Enter to whisper · Tab pause · Up/Down speed · Esc deselect"
+        hint = "click a resident · type + Enter to whisper · Tab pause · Up/Down speed · Esc deselect · F2 secrets"
         img = self.f_small.render(hint, True, DIM)
         s.blit(img, (WIN_W - img.get_width() - 10, 11))
 
@@ -369,12 +425,31 @@ class App:
             believers = sum(1 for q in people if q.rumor)
             s.blit(self.f_big.render("Millbrook", True, TEXT), (x0, y))
             y += 34
-            for line in [f"{len(people)} residents, {asleep} asleep",
+            for line in [f"{sum(1 for q in people if q.alive)} alive, {asleep} asleep",
                          f"{believers} believe a rumor (purple dot)",
                          "", "You are the ghost. Click someone to see",
                          "through their eyes, then type to whisper."]:
                 s.blit(self.f.render(line, True, TEXT if line else DIM), (x0, y))
                 y += 22
+            crime = self.world.crime
+            if crime:
+                y += 6
+                dead = [q.name for q in people if not q.alive]
+                found = [e.victim for e in crime.evidence if e.kind == "body" and e.found]
+                held = [q.name for q in people if q.arrested]
+                s.blit(self.f.render("The case", True, (240, 120, 110)), (x0, y))
+                y += 22
+                rows = [f"dead: {', '.join(dead) or 'nobody'}",
+                        f"bodies found: {', '.join(found) or 'none'}",
+                        f"in a cell: {', '.join(held) or 'nobody'}",
+                        f"police suspect: {', '.join(crime.last_top or []) or 'nobody yet'}",
+                        f"clues: {len(crime.clues)}   DNA tests pending: {len(crime.dna_pending)}"]
+                if self.reveal:
+                    rows.append(f"[secret] murderer: {crime.murderer.name}, {crime.motive} ({crime.target.name})")
+                for row in rows:
+                    for ln in wrap(self.f_small, row, width):
+                        s.blit(self.f_small.render(ln, True, TEXT), (x0, y))
+                        y += 17
             y += 10
             s.blit(self.f.render("Jobs", True, DIM), (x0, y))
             y += 22
@@ -402,8 +477,14 @@ class App:
             (f"home: {p.home}" + (f"   work: {p.workplace}" if p.workplace else ""), DIM),
             (f"now: {activity}, {where}", TEXT),
         ]
-        if p.plan:
+        if p.plan and (not p.plan.secret or self.reveal):
             lines.append((f"plan: {p.plan.reason}", (250, 200, 120)))
+        if p.arrested:
+            lines.append(("held in a cell at the Police Station", (240, 120, 110)))
+        if p.injured:
+            lines.append(("injured", (240, 120, 110)))
+        if p.weapon and (p.job in ("officer", "detective") or self.reveal):
+            lines.append((f"carries a {p.weapon}", DIM))
         if p.rumor:
             src = "a voice" if p.rumor_from == "voice" else p.rumor_from
             lines.append((f"believes (from {src}): \"{p.rumor}\"", GHOST))
@@ -431,7 +512,11 @@ class App:
         top = HUD_H + MAP_H
         s.fill((20, 20, 26), (0, top, MAP_W, FEED_H))
         y = top + FEED_H - 6
-        for kind, clock, text in reversed(self.feed):
+        for kind, clock, text, secret in reversed(self.feed):
+            if secret and not self.reveal:
+                continue
+            if secret:
+                kind = "error"
             lines = wrap(self.f_small, text, MAP_W - 120)
             for ln in reversed(lines):
                 y -= 17

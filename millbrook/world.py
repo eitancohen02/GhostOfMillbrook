@@ -26,12 +26,16 @@ SMALL_TALK = [
 ]
 
 
-def blurred(observer, other, d):
-    """What an observer can tell about someone at distance d."""
+def blurred(observer, other, d, dark=False):
+    """What an observer can tell about someone at distance d (one step blurrier in the dark)."""
+    if dark:
+        d += 3
     if d <= 3:
         return other.name
-    if d <= 7:
+    if d <= 6:
         return other.look
+    if d <= 9:
+        return f"a {other.height()} figure"
     return "someone"
 
 
@@ -45,6 +49,9 @@ class World:
         self.by_name = {p.name.lower(): p for p in self.people}
         self.turn = 0
         self.last_chat = {}
+        self.finished = None        # set to a reason when the run should end
+        self.arrival_hooks = {}     # plan.action -> callable(person, plan)
+        self.crime = None
         self._sync_clock()
         self.log.write("event", "world", f"Millbrook wakes: a run begins with {len(self.people)} residents.",
                        seed=seed, residents=len(self.people))
@@ -89,30 +96,40 @@ class World:
         elif m == DAY_END:
             self.log.write("event", "world", "The sun sets; only lamps and windows give light now.", cause="clock")
 
-        for p in self.people:
+        for p in self.living():
             self._update_goal(p)
             self._move(p)
             self._arrive(p)
+        if self.crime:
+            self.crime.step()
         self._chatter()
+
+    def living(self):
+        return [p for p in self.people if p.alive]
+
+    def is_night(self):
+        m = self.minute_of_day
+        return not (DAY_START <= m < DAY_END)
 
     # --- movement -----------------------------------------------------------
     def _update_goal(self, p):
         if p.plan and self.turn >= p.plan.until_turn:
             self.log.write("event", p.name, (f"{p.name} is done with '{p.plan.reason}' and returns to the daily routine." if p.plan.done
                             else f"{p.name} gives up on '{p.plan.reason}' and returns to the daily routine."),
-                           cause="plan expired", plan=p.plan.reason)
+                           cause="plan expired", plan=p.plan.reason, secret=p.plan.secret)
             p.plan = None
         goal = p.goal(self.minute_of_day)
         if goal != p.current:
             p.current = goal
             p.asleep = False
             activity, place = goal
-            p.target = self._pick_tile(place)
+            p.target = p.plan.tile if p.plan and p.plan.tile else self._pick_tile(place)
             p.path = self.town.path(p.pos, p.target)
             where = "the streets" if place == "street" else place
             cause = f"plan: {p.plan.reason}" if p.plan else "routine"
             self.log.write("event", p.name, f"{p.name} heads to {where} ({activity}).",
-                           cause=cause, activity=activity, place=place, target=p.target)
+                           cause=cause, activity=activity, place=place, target=p.target,
+                           secret=bool(p.plan and p.plan.secret))
 
     def _pick_tile(self, place):
         if place == "street":
@@ -147,6 +164,8 @@ class World:
                                f"{officer.name} writes it down but suspects {p.name} slept badly.",
                                source="script", reasoning="Voices are not evidence.", feeling="doubtful",
                                about=p.name, credibility=round(p.credibility, 2))
+        elif plan.action in self.arrival_hooks:
+            self.arrival_hooks[plan.action](p, plan)
         elif plan.action == "investigate":
             plan.done = True
             plan.until_turn = min(plan.until_turn, self.turn + 10)
@@ -154,27 +173,32 @@ class World:
                            cause="whisper", place=plan.place)
 
     # --- perception ---------------------------------------------------------
+    def can_see_pos(self, a, pos):
+        if a.asleep or not a.alive:
+            return False
+        d = math.dist(a.pos, pos)
+        if d > SIGHT_RANGE or self.town.walls_between(a.pos, pos) > 0:
+            return False
+        return d <= 1.5 or self.town.is_lit(pos, self.minute_of_day)
+
     def can_see(self, a, b):
-        if a.asleep or a is b:
-            return False
-        d = math.dist(a.pos, b.pos)
-        if d > SIGHT_RANGE or self.town.walls_between(a.pos, b.pos) > 0:
-            return False
-        return d <= 1.5 or self.town.is_lit(b.pos, self.minute_of_day)
+        return a is not b and b.alive and self.can_see_pos(a, b.pos)
+
+    def label_for(self, a, b):
+        return blurred(a, b, math.dist(a.pos, b.pos), dark=self.is_night())
 
     def visible_to(self, a):
         seen = []
         for b in self.people:
             if self.can_see(a, b):
-                d = math.dist(a.pos, b.pos)
-                seen.append((d, blurred(a, b, d), b))
+                seen.append((math.dist(a.pos, b.pos), self.label_for(a, b), b))
         return sorted(seen, key=lambda t: t[0])
 
     def hearing(self, source_pos, exclude, loudness=TALK_RANGE):
         """People who hear a sound at source_pos, with how clearly."""
         heard = []
         for p in self.people:
-            if p in exclude or p.asleep:
+            if p in exclude or p.asleep or not p.alive:
                 continue
             d = math.dist(source_pos, p.pos)
             effective = d + WALL_DAMPING * self.town.walls_between(source_pos, p.pos)
@@ -206,7 +230,7 @@ class World:
 
     # --- chatter between residents -------------------------------------------
     def _chatter(self):
-        awake = [p for p in self.people if not p.asleep]
+        awake = [p for p in self.people if not p.asleep and p.alive and not p.arrested]
         for i, a in enumerate(awake):
             for b in awake[i + 1:]:
                 if max(abs(a.pos[0] - b.pos[0]), abs(a.pos[1] - b.pos[1])) > 1:
@@ -229,11 +253,15 @@ class World:
                 self._converse(speaker, listener, friends)
 
     def _converse(self, speaker, listener, friends):
+        if speaker.rumor and (listener.rumor == speaker.rumor or listener.name == speaker.rumor_from):
+            speaker.told.add(listener.name)   # they already know it
         if speaker.rumor and listener.name not in speaker.told:
             speaker.told.add(listener.name)
             if speaker.rumor_from == "voice":
                 line = f"I swear a voice whispered to me: '{speaker.rumor}'"
                 speaker.credibility = max(0.0, speaker.credibility - 0.1)
+            elif speaker.rumor_from == "own eyes":
+                line = f"I saw it with my own eyes: {speaker.rumor}"
             else:
                 line = f"{speaker.rumor_from} told me something: '{speaker.rumor}'"
             self.say(speaker, [listener], line)
@@ -257,7 +285,9 @@ class World:
                            source="script", reasoning=f"trait {listener.trait}, {speaker.name}'s credibility {speaker.credibility:.2f}",
                            feeling="uneasy", about=speaker.name)
         else:
-            listener.rumor, listener.rumor_from = speaker.rumor, speaker.name
+            listener.rumor, listener.rumor_from, listener.told = speaker.rumor, speaker.name, set()
+            if self.crime:
+                self.crime.on_news(listener, speaker.rumor)
             self.log.write("think", listener.name,
                            f"{listener.name} believes {speaker.name} and will pass the story on.",
                            source="script", reasoning=f"trusts {speaker.name} (credibility {speaker.credibility:.2f})",
@@ -267,6 +297,10 @@ class World:
     def whisper(self, target, text):
         self.log.write("person", "ghost", f"The ghost whispers to {target.name}: \"{text}\"",
                        action="whisper", to=target.name, content=text)
+        if not target.alive:
+            self.log.write("event", "world", f"{target.name} is dead; the whisper falls on no ears.",
+                           cause="whisper to the dead")
+            return
         if target.asleep:
             self.log.write("perceive", target.name, f"{target.name} stirs in their sleep, half-dreaming a voice.",
                            how="whispered", source="ghost", asleep=True, content=None)

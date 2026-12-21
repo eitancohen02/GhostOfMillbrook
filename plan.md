@@ -52,21 +52,43 @@ JSON Lines log, one file per run, written a line at a time.
   police, curious goes to the place the whisper mentions. A sleeper only half-dreams it.
 - The rumor spreads by chat; listeners weigh the speaker's credibility.
 
-### 1.6 The log
+### 1.6 Scripted crime (`millbrook/crime.py`), placeholders for the lab's agents
+- At setup: a random non-police murderer, a motive and a first target, and a carefulness
+  value. Knives lie in the Bakery and the Tavern, a hammer in the Smithy; police carry guns.
+- The murderer steals a weapon by day when nobody is watching, and hunts from 23:00 to
+  04:00, striking only when no awake person can see it. One attack per night.
+- An attack is a dice roll by weapon (fist < hammer < knife < gun); sleepers die more
+  easily, and armed victims may fight back. Outcomes: killed, injured, missed, repelled.
+- Sound: gunshots carry far, screams carry less, and walls muffle both. Loud sounds wake
+  nearby sleepers. By trait, hearers go to look, hide, or shrug it off.
+- Evidence: body, blood, sometimes a dropped weapon (with its origin), sometimes DNA
+  (less if careful). Survivors and witnesses describe the attacker as the dark lets them:
+  a name up close, a full description, only a height, or nothing.
+- Discovery: the first person to see a body screams, spreads the news as a rumor, and
+  reports to the police. Anyone who learns the news and saw someone out that night
+  reports the sighting.
+- Police: examine the body (it goes to the Clinic), send DNA to a lab (a day), score
+  suspects by how many clues they fit, and arrest a single top suspect. Innocents are held
+  for 12 hours, then cleared. The run ends when the murderer is arrested or has killed N.
+- The murderer's own actions are `secret` in the log and hidden in the window
+  (F2 reveals them). Marked `DECISION` in the code: the places an agent takes over.
+
+### 1.7 The log
 - `logs/run-YYYY-MM-DD-HH-MM.jsonl`, one JSON object per line, flushed immediately.
 - Every entry has `time`, `turn`, `clock`, `kind`, `who` and `text`, plus detail fields.
 - Kinds used now: event, perceive, message, think (scripted, `source: "script"`),
-  person, error.
+  person, error. The murderer's entries carry `"secret": true`.
 
-### 1.7 Tool checks (separate scripts, in the venv)
+### 1.8 Tool checks (separate scripts, in the venv)
 - `checks/haiku_check.py`: one answer from `claude-haiku-5-5` through `claude-agent-sdk`.
 - `checks/d3_check.py`: one choice question to d3 through `ollama.systemone(...)`,
   printing the probability of each option.
 - Install Ollama ≥ 0.40.9 inside WSL, then `ollama pull d3:2b`.
 
-### 1.8 Run it
+### 1.9 Run it
 - `uv run main.py` (window), `uv run main.py --text` (terminal), or
   `uv run main.py --seed 7 --commands demo_commands.txt` (repeatable demo whispers).
+- `--kills N` sets the murderer's goal (default 3); `--no-murder` gives a peaceful town.
 
 ---
 
