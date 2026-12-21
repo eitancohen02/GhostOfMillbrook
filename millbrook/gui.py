@@ -34,6 +34,7 @@ GHOST = (186, 140, 255)
 FFWD_CAUSES = {"sound", "report", "investigation", "dna test", "arrest", "released", "truth revealed"}
 FFWD_MAX_TURNS = 24 * 60           # fast-forward gives up after a whole day of nothing
 FFWD_FRAME_S = 0.03                # simulation time per frame while fast-forwarding
+WISP_MS = 1400                     # how long a whisper takes to drift to its listener
 SOUND_MS = 1800                      # how long a sound wave takes to spread and fade
 SOUND_C = {"a scream": (255, 90, 110), "a gunshot": (255, 170, 60)}
 
@@ -146,6 +147,8 @@ class App:
         self.bubbles = {}         # name -> (text, color, expires_ms, thought, turn)
         self.rings = {}           # name -> (color, expires_ms, turn)
         self.sounds = []          # (start_ms, color, loudness, {tile: distance after walls})
+        self.wisps = []           # (start_ms, listener name, start point in art px)
+        self.wisp_layer = pygame.Surface((self.MAP_W, self.MAP_H), pygame.SRCALPHA)
         self.selected = None
         self.reveal = False
         self.ffwd = None          # (start turn, why it stopped) while fast-forwarding
@@ -189,7 +192,13 @@ class App:
         elif kind == "perceive" and e.get("how") == "heard":
             self.rings[who] = (SOUND_C.get(e.get("sound"), (255, 120, 120)), now + 2000, self.world.turn)
         elif kind == "person" and e.get("action") == "whisper":
-            self.rings[e["to"]] = (GHOST, now + 2500, self.world.turn)
+            self.rings[e["to"]] = (GHOST, now + WISP_MS + 1800, self.world.turn)
+            target = self.world.by_name.get(e["to"].lower())
+            if target:
+                ax, ay = self.art_pos(target)
+                side = -1 if ax > W * T / 2 else 1        # come in from the side with more room
+                start = (min(max(ax + side * 6 * T, 4), W * T - 4), max(ay - 5 * T, 4))
+                self.wisps.append((now, target.name, start))
         cause = str(e.get("cause", ""))
         show = kind in ("message", "think", "person", "error") or (
             kind == "event" and cause not in ("setup", "routine", "plan expired", "") and not cause.startswith("plan"))
@@ -209,6 +218,45 @@ class App:
                 if eff <= loud:
                     reach[(x, y)] = eff
         self.sounds.append((now, SOUND_C.get(e.get("sound"), (255, 120, 120)), loud, reach))
+
+    def draw_wisps(self):
+        """A whisper drifts in as a wavering wisp with a fading tail, and puffs at the listener's ear.
+
+        Drawn on the screen above speech bubbles, so the listener's reply never hides it."""
+        now = pygame.time.get_ticks()
+        self.wisps = [w for w in self.wisps if now - w[0] < WISP_MS + 500]
+        if not self.wisps:
+            return
+        S, layer = self.S, self.wisp_layer
+        layer.fill((0, 0, 0, 0))
+        for start, name, (sx, sy) in self.wisps:
+            p = self.world.by_name.get(name.lower())
+            if not p:
+                continue
+            ex, ey = self.art_pos(p)
+            ex, ey = ex + 3, ey - SPRITE_H + 4                 # the ear
+
+            def at(t):
+                t = max(0.0, min(1.0, t))
+                e = t * t * (3 - 2 * t)                      # ease in and out
+                dx, dy = ex - sx, ey - sy
+                n = math.hypot(dx, dy) or 1
+                wob = math.sin(t * 9 + start) * 7 * (1 - t)   # wavers, settling as it arrives
+                return round((sx + dx * e - dy / n * wob) * S), round((sy + dy * e + dx / n * wob) * S)
+            t = (now - start) / WISP_MS
+            if t < 1:
+                for k in range(14, 0, -1):                     # the tail, oldest and faintest first
+                    pygame.draw.circle(layer, (*GHOST, int(170 * (1 - k / 15))), at(t - k * 0.03),
+                                       max(1, int(S * (2.2 - k * 0.13))))
+                head = at(t)
+                pygame.draw.circle(layer, (*GHOST, 60), head, 7 * S)
+                pygame.draw.circle(layer, (*GHOST, 140), head, 4 * S)
+                pygame.draw.circle(layer, (245, 235, 255, 255), head, 2 * S)
+            else:                                              # arrived: a soft puff
+                k = (t - 1) * WISP_MS / 500
+                pygame.draw.circle(layer, (*GHOST, int(220 * (1 - k))), (round(ex * S), round(ey * S)),
+                                   int((3 + 9 * k) * S), max(1, S))
+        self.screen.blit(layer, (0, self.HUD_H))
 
     def draw_sounds(self, fx, now):
         """An expanding wave: tiles it has reached glow faintly, the wavefront brightly."""
@@ -419,6 +467,7 @@ class App:
         self.draw_signs()
         self.draw_labels()
         self.draw_bubbles()
+        self.draw_wisps()
         self.draw_hud()
         self.draw_side()
         self.draw_feed()
