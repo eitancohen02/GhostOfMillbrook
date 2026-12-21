@@ -65,9 +65,8 @@ class Ghost:
             if not target:
                 self._bad(line, "usage: where <name>")
                 return
-            activity, place = target.current or ("?", "?")
-            state = "asleep" if target.asleep else activity
-            plan = f", plan: {target.plan.reason}" if target.plan else ""
+            state = target.shown_activity()
+            plan = f", plan: {target.plan.reason}" if target.plan and not target.plan.secret else ""
             self.out(f"{target.name} ({target.trait} {target.job}) is in {w.town.place_name(target.pos)} "
                      f"at {target.pos}, {state}{plan}. Credibility {target.credibility:.2f}.")
         elif cmd == "who":
@@ -78,7 +77,7 @@ class Ghost:
                 if place and place not in here.lower():
                     continue
                 state = ("DEAD" if not p.alive else "arrested" if p.arrested else
-                         "asleep" if p.asleep else (p.current[0] if p.current else "?"))
+                         p.shown_activity())
                 rows.append(f"  {p.name:<9} {p.job:<10} {p.trait:<10} {here:<15} {state}")
             self.out("\n".join(rows) or "nobody there")
         elif cmd == "map":

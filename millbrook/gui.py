@@ -640,7 +640,7 @@ class App:
         for k, ln in enumerate(wrap(self.f_small, p.look, width - img.get_width() - 12)):
             s.blit(self.txt(self.f_small, ln, DIM), (tx, y + 62 + k * 17))
         y += img.get_height() + 8
-        activity = "asleep" if p.asleep else (p.current[0] if p.current else "?")
+        activity = p.shown_activity(reveal=self.reveal)
         here = self.world.town.place_name(p.pos)
         goal_place = p.current[1] if p.current else ""
         where = f"on the way to {goal_place}" if p.path and goal_place and goal_place != "street" else f"in {here}"

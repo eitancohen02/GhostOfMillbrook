@@ -33,6 +33,10 @@ JOBS = [
 ]
 
 
+# what a secret plan looks like from outside
+COVER_STORIES = {"hunt": "out for a walk", "fetch": "running an errand", "flee": "heading home"}
+
+
 @dataclass
 class Entry:
     minute: int      # minute of day the entry starts
@@ -79,6 +83,15 @@ class Person:
     arrested: bool = False
     weapon: str = None               # kind of weapon carried, if any
     sightings: list = field(default_factory=list)  # night sightings: (turn, label, pos, actual)
+
+    def shown_activity(self, reveal=False):
+        """What an onlooker (or the ghost) sees them doing: secret plans get a cover story."""
+        if self.asleep:
+            return "asleep"
+        activity = self.plan.activity if self.plan else (self.current[0] if self.current else "?")
+        if self.plan and self.plan.secret and not reveal:
+            return COVER_STORIES.get(activity, "out and about")
+        return activity
 
     def height(self):
         return self.look.split()[1]
