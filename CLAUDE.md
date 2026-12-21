@@ -1,0 +1,28 @@
+# Ghost of Millbrook (Lab 10)
+
+A grid-town murder mystery. The person plays a ghost who whispers to residents.
+`plan.md` is the source of truth: Part 1 (prelab, done) and Part 2 (the lab: agents).
+
+## Working with the user
+- The user designs the world: ask before adding features, and don't build ahead of the plan.
+
+## Run
+- Everything runs in the uv venv: `uv run main.py` (pygame window), `uv run main.py --text`
+- Repeatable demo: `uv run main.py --seed 7 --commands demo_commands.txt`; options `--kills N`, `--no-murder`
+- Tool checks: `uv run checks/haiku_check.py`, `uv run checks/d3_check.py` (Ollama with `d3:2b`; the machine has 7 GB of RAM)
+- Test the GUI headless with `SDL_VIDEODRIVER=dummy` and `App.run(screenshot=(path, frame))`.
+
+## Code map
+- `millbrook/runlog.py`: JSONL log, one file per run in `logs/`; every entry has time, turn, clock, kind, who, text
+- `millbrook/town.py`: grid, buildings, BFS paths, line of sight, light
+- `millbrook/people.py`: residents, routines, `Plan` (overrides the routine; `tile`, `action`, `secret`)
+- `millbrook/world.py`: turn loop, perception (sight blur, sound and walls), chatter and rumors, ghost whispers
+- `millbrook/crime.py`: scripted murderer, attacks, evidence, witnesses, police. `DECISION` marks where agents take over
+- `millbrook/ghost.py`: the person's commands; `millbrook/gui.py`: the pygame window (F2 reveals secrets)
+
+## Conventions
+- Code decides what is true (moves, attack rolls, evidence); agents only decide what a character tries.
+- The murderer's log entries carry `"secret": true` and stay hidden in the UI unless F2 is pressed.
+- Scripted thoughts are logged as `think` with `source: "script"`; log agent thoughts without it.
+- Never set `ANTHROPIC_API_KEY`: the SDK should use the Claude Code subscription login.
+- Commit only when the user asks.
