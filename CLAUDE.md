@@ -10,6 +10,9 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
 - Everything runs in the uv venv: `uv run main.py` (pygame window), `uv run main.py --text`
 - Repeatable demo: `uv run main.py --seed 7 --commands demo_commands.txt`; options `--kills N`, `--no-murder`
 - Tool checks: `uv run checks/haiku_check.py`, `uv run checks/d3_check.py` (Ollama with `d3:2b`; the machine has 7 GB of RAM)
+- Log viewer: `uv run viewer.py` (index of all runs), `--latest`, or a path; writes HTML to `views/` (git-ignored)
+  and opens it in the Windows browser. URL settings like `#who=Clara&secrets=1` preset the filters.
+  Headless check: `~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell --screenshot`.
 - Test the GUI headless with `SDL_VIDEODRIVER=dummy` and `App.run(screenshot=(path, frame))`.
 
 ## Code map
