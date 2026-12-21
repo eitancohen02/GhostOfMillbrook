@@ -79,11 +79,12 @@ JSON Lines log, one file per run, written a line at a time.
 - Kinds used now: event, perceive, message, think (scripted, `source: "script"`),
   person, error. The murderer's entries carry `"secret": true`.
 
-### 1.8 Tool checks (separate scripts, in the venv)
-- `checks/haiku_check.py`: one answer from `claude-haiku-5-5` through `claude-agent-sdk`.
-- `checks/d3_check.py`: one choice question to d3 through `ollama.systemone(...)`,
-  printing the probability of each option.
-- Install Ollama ≥ 0.40.9 inside WSL, then `ollama pull d3:2b`.
+### 1.8 Tool checks (in the uv venv) — both pass
+- `uv run checks/haiku_check.py`: one answer from `claude-haiku-5-5` through
+  `claude-agent-sdk` (about 2 s, an estimated $0.0003 at API rates; billed to the subscription).
+- `uv run checks/d3_check.py`: one choice question to `d3:2b` through `ollama.systemone(...)`,
+  printing the probability of each option (about 3.5 s cold, 1.3 s warm).
+- Ollama 0.40.25 in WSL (needed `zstd` to install), `d3:2b` pulled (7 GB of RAM, so not 4b).
 
 ### 1.9 Run it
 - `uv run main.py` (window), `uv run main.py --text` (terminal), or
