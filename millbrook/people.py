@@ -1,0 +1,163 @@
+"""Residents: who they are, their daily routine, and how the town is populated."""
+
+from dataclasses import dataclass, field
+
+TRAITS = ["skeptical", "credulous", "nervous", "dutiful", "curious"]
+
+NAMES = [
+    "Mara", "Tobias", "Ilse", "Henrik", "Greta", "Oskar", "Lena", "Felix", "Rosa", "Anton",
+    "Clara", "Jonas", "Edda", "Pavel", "Nina", "Viktor", "Hanne", "Bruno", "Sofie", "Emil",
+    "Agnes", "Kasimir", "Lotte", "Ruben", "Wilma", "Otto", "Frieda", "Matthias", "Ida", "Gustav",
+]
+
+HEIGHTS = ["tall", "short", "stocky", "slim", "broad-shouldered", "stooped"]
+COLORS = ["red", "green", "grey", "blue", "brown", "black", "yellow", "white"]
+GARMENTS = ["coat", "scarf", "hat", "cloak", "apron", "jacket"]
+
+# job, workplace (None = no fixed one), how many, shift start hour, shift end hour
+JOBS = [
+    ("officer", "Police Station", 2, 7, 19),
+    ("detective", "Police Station", 1, 8, 18),
+    ("barkeep", "Tavern", 1, 15, 23.5),
+    ("cook", "Tavern", 1, 11, 20),
+    ("baker", "Bakery", 2, 4.5, 13),
+    ("doctor", "Clinic", 1, 8, 17),
+    ("nurse", "Clinic", 1, 7, 16),
+    ("smith", "Smithy", 2, 7, 16),
+    ("clerk", "Town Hall", 2, 9, 17),
+    ("mayor", "Town Hall", 1, 10, 16),
+    ("merchant", "Market", 4, 7, 17),
+    ("laborer", "*", 4, 7, 16),       # works at a random workshop
+    ("retired", None, 4, 0, 0),
+    ("drifter", None, 4, 0, 0),
+]
+
+
+@dataclass
+class Entry:
+    minute: int      # minute of day the entry starts
+    activity: str    # sleep, morning, work, patrol, evening, stroll, ...
+    place: str       # building name, or "street" for wandering
+
+
+@dataclass
+class Plan:
+    """A temporary goal that overrides the routine until it expires."""
+    activity: str
+    place: str
+    until_turn: int
+    reason: str
+    action: str = ""          # what to do on arrival: "report", "investigate", ...
+    payload: str = ""
+    done: bool = False
+
+
+@dataclass
+class Person:
+    name: str
+    job: str
+    trait: str
+    look: str
+    home: str
+    workplace: str
+    routine: list
+    pos: tuple
+    friends: set = field(default_factory=set)
+    credibility: float = 1.0
+    plan: Plan = None
+    current: tuple = None            # (activity, place) being pursued
+    target: tuple = None
+    path: list = field(default_factory=list)
+    rumor: str = None                # something they believe and will pass on
+    rumor_from: str = None           # "voice" or the name of who told them
+    told: set = field(default_factory=set)   # who they already passed the rumor to
+    asleep: bool = False
+
+    def routine_entry(self, minute_of_day):
+        chosen = self.routine[0]
+        for e in self.routine:
+            if e.minute <= minute_of_day:
+                chosen = e
+        return chosen
+
+    def goal(self, minute_of_day):
+        """(activity, place) the person is pursuing now: plan first, then routine."""
+        if self.plan:
+            return self.plan.activity, self.plan.place
+        e = self.routine_entry(minute_of_day)
+        return e.activity, e.place
+
+
+def _jitter(rng, hours):
+    return max(0, min(24 * 60 - 1, int(hours * 60) + rng.randint(-20, 20)))
+
+
+def build_routine(job, work, home, rng, patrol=False):
+    j = lambda h: _jitter(rng, h)
+    r = [Entry(0, "sleep", home)]
+    if job == "retired":
+        r += [Entry(j(7.5), "morning", home), Entry(j(9), "shopping", "Market"),
+              Entry(j(12), "lunch", "Tavern"), Entry(j(14), "stroll", "street"),
+              Entry(j(16), "nap", home)]
+        if rng.random() < 0.5:
+            r.append(Entry(j(19), "evening", "Tavern"))
+        r.append(Entry(j(21), "sleep", home))
+    elif job == "drifter":
+        r += [Entry(j(9), "stroll", "street"), Entry(j(13), "lunch", "Market"),
+              Entry(j(15), "stroll", "street"), Entry(j(18), "evening", "Tavern"),
+              Entry(j(23), "sleep", home)]
+    else:
+        start, end = next((s, e) for name, _, _, s, e in JOBS if name == job)
+        if start >= 6:
+            r.append(Entry(j(start - 0.5), "morning", home))
+        r.append(Entry(j(start), "patrol" if patrol else "work", "street" if patrol else work))
+        if end >= 22:
+            r.append(Entry(j(end), "sleep", home))
+        else:
+            if end < 18:
+                r.append(Entry(j(end), *rng.choice([("stroll", "street"), ("errands", "Market"), ("rest", home)])))
+            if end < 19 and rng.random() < 0.5:
+                r.append(Entry(j(19), "evening", "Tavern"))
+            r.append(Entry(j(22), "sleep", home))
+    r.sort(key=lambda e: e.minute)
+    return r
+
+
+def populate(town, rng):
+    names = NAMES[:]
+    rng.shuffle(names)
+    homes = [b.name for b in town.buildings.values() if b.kind == "home"]
+    workshops = ["Smithy", "Market", "Bakery"]
+    looks = set()
+    people = []
+    patrol_given = False
+    for job, work, count, _, _ in JOBS:
+        for _ in range(count):
+            name = names.pop()
+            home = homes[len(people) % len(homes)]
+            if work == "*":
+                work_place = rng.choice(workshops)
+            else:
+                work_place = work or ""
+            while True:
+                look = f"a {rng.choice(HEIGHTS)} figure in a {rng.choice(COLORS)} {rng.choice(GARMENTS)}"
+                if look not in looks:
+                    looks.add(look)
+                    break
+            patrol = job == "officer" and not patrol_given
+            patrol_given = patrol_given or patrol
+            start = rng.choice(town.buildings[home].tiles)
+            people.append(Person(
+                name=name, job=job, trait=rng.choice(TRAITS), look=look, home=home,
+                workplace=work_place,
+                routine=build_routine(job, work_place, home, rng, patrol=patrol),
+                pos=start,
+            ))
+    # friendships: coworkers and housemates are likelier friends
+    for i, a in enumerate(people):
+        for b in people[i + 1:]:
+            close = (a.workplace and a.workplace == b.workplace) or a.home == b.home
+            if rng.random() < (0.45 if close else 0.06):
+                a.friends.add(b.name)
+                b.friends.add(a.name)
+    return people

@@ -1,0 +1,13 @@
+# Scripted ghost commands for a repeatable demo with: python3 main.py --seed 7 --speed 0 --turns 1440 --commands demo_commands.txt
+# turn: command   (turn 0 = Day 1 06:00, one turn = one minute)
+0: map
+60: whisper Gustav the mayor has a secret      
+61: whisper Bruno the bread is poisoned
+205: whisper Lena the mayor is stealing from the town
+150: whisper Anton something terrible will happen tonight
+180: whisper Matthias look behind the Smithy
+181: whisper Ilse someone is following you
+210: look Lena
+230: whisper nobody hello
+360: map
+720: where Lena

@@ -1,0 +1,321 @@
+"""The world: clock, movement, perception, chatter, and scripted reactions."""
+
+import math
+import random
+
+from .people import Plan, populate
+from .town import DAY_END, DAY_START, Town
+
+START_MINUTE = 6 * 60
+
+SIGHT_RANGE = 12.0
+TALK_RANGE = 5.0          # how far ordinary speech carries
+CLEAR_RANGE = 2.5         # within this (after walls) the words are clear
+WALL_DAMPING = 2.0        # each wall between costs this much range
+CHAT_COOLDOWN = 180       # turns before the same pair chats again
+
+SMALL_TALK = [
+    "Busy day at the {work}.",
+    "They say it'll rain by evening.",
+    "Have you tried the new bread at the bakery?",
+    "The tavern was loud last night.",
+    "My back aches from all this walking.",
+    "Did you hear the mayor wants a new well?",
+    "I barely slept, the dogs were barking all night.",
+    "The market had fresh apples this morning.",
+]
+
+
+def blurred(observer, other, d):
+    """What an observer can tell about someone at distance d."""
+    if d <= 3:
+        return other.name
+    if d <= 7:
+        return other.look
+    return "someone"
+
+
+class World:
+    def __init__(self, log, seed):
+        self.log = log
+        self.seed = seed
+        self.rng = random.Random(seed)
+        self.town = Town()
+        self.people = populate(self.town, self.rng)
+        self.by_name = {p.name.lower(): p for p in self.people}
+        self.turn = 0
+        self.last_chat = {}
+        self._sync_clock()
+        self.log.write("event", "world", f"Millbrook wakes: a run begins with {len(self.people)} residents.",
+                       seed=seed, residents=len(self.people))
+        for p in self.people:
+            where = f"works at the {p.workplace}" if p.workplace else "has no fixed work"
+            self.log.write("event", "world",
+                           f"{p.name}, a {p.trait} {p.job}, lives in {p.home} and {where}.",
+                           cause="setup", person=p.name, job=p.job, trait=p.trait, look=p.look,
+                           home=p.home, workplace=p.workplace, friends=sorted(p.friends),
+                           routine=[(f"{e.minute // 60:02d}:{e.minute % 60:02d}", e.activity, e.place) for e in p.routine])
+
+    # --- clock --------------------------------------------------------------
+    @property
+    def minute_total(self):
+        return START_MINUTE + self.turn
+
+    @property
+    def minute_of_day(self):
+        return self.minute_total % (24 * 60)
+
+    @property
+    def day(self):
+        return self.minute_total // (24 * 60) + 1
+
+    def clock_text(self):
+        m = self.minute_of_day
+        return f"Day {self.day} {m // 60:02d}:{m % 60:02d}"
+
+    def _sync_clock(self):
+        self.log.turn = self.turn
+        self.log.clock = self.clock_text()
+
+    # --- main step ----------------------------------------------------------
+    def step(self):
+        self.turn += 1
+        self._sync_clock()
+        m = self.minute_of_day
+        if m == 0:
+            self.log.write("event", "world", f"Midnight: day {self.day} begins.", cause="clock")
+        elif m == DAY_START:
+            self.log.write("event", "world", "The sun rises over Millbrook.", cause="clock")
+        elif m == DAY_END:
+            self.log.write("event", "world", "The sun sets; only lamps and windows give light now.", cause="clock")
+
+        for p in self.people:
+            self._update_goal(p)
+            self._move(p)
+            self._arrive(p)
+        self._chatter()
+
+    # --- movement -----------------------------------------------------------
+    def _update_goal(self, p):
+        if p.plan and self.turn >= p.plan.until_turn:
+            self.log.write("event", p.name, (f"{p.name} is done with '{p.plan.reason}' and returns to the daily routine." if p.plan.done
+                            else f"{p.name} gives up on '{p.plan.reason}' and returns to the daily routine."),
+                           cause="plan expired", plan=p.plan.reason)
+            p.plan = None
+        goal = p.goal(self.minute_of_day)
+        if goal != p.current:
+            p.current = goal
+            p.asleep = False
+            activity, place = goal
+            p.target = self._pick_tile(place)
+            p.path = self.town.path(p.pos, p.target)
+            where = "the streets" if place == "street" else place
+            cause = f"plan: {p.plan.reason}" if p.plan else "routine"
+            self.log.write("event", p.name, f"{p.name} heads to {where} ({activity}).",
+                           cause=cause, activity=activity, place=place, target=p.target)
+
+    def _pick_tile(self, place):
+        if place == "street":
+            return self.rng.choice(self.town.street_tiles)
+        return self.rng.choice(self.town.buildings[place].tiles)
+
+    def _move(self, p):
+        if p.path:
+            p.pos = p.path.pop(0)
+        elif p.current and p.current[1] == "street" and p.pos == p.target:
+            # wanderers pick a new spot once they reach one
+            p.target = self._pick_tile("street")
+            p.path = self.town.path(p.pos, p.target)
+
+    def _arrive(self, p):
+        if p.path or p.pos != p.target:
+            return
+        if p.current and p.current[0] == "sleep" and not p.asleep:
+            p.asleep = True
+        plan = p.plan
+        if not plan or plan.done:
+            return
+        if plan.action == "report":
+            officers = [o for o in self.people if o.job in ("officer", "detective")
+                        and self.town.building_at(o.pos) is self.town.building_at(p.pos) and o is not p]
+            if officers:
+                officer = officers[0]
+                plan.done = True
+                self.say(p, [officer], f"A voice spoke to me, officer. It said: '{plan.payload}'")
+                p.credibility = max(0.0, p.credibility - 0.2)
+                self.log.write("think", officer.name,
+                               f"{officer.name} writes it down but suspects {p.name} slept badly.",
+                               source="script", reasoning="Voices are not evidence.", feeling="doubtful",
+                               about=p.name, credibility=round(p.credibility, 2))
+        elif plan.action == "investigate":
+            plan.done = True
+            plan.until_turn = min(plan.until_turn, self.turn + 10)
+            self.log.write("event", p.name, f"{p.name} searches the {plan.place} but finds nothing unusual.",
+                           cause="whisper", place=plan.place)
+
+    # --- perception ---------------------------------------------------------
+    def can_see(self, a, b):
+        if a.asleep or a is b:
+            return False
+        d = math.dist(a.pos, b.pos)
+        if d > SIGHT_RANGE or self.town.walls_between(a.pos, b.pos) > 0:
+            return False
+        return d <= 1.5 or self.town.is_lit(b.pos, self.minute_of_day)
+
+    def visible_to(self, a):
+        seen = []
+        for b in self.people:
+            if self.can_see(a, b):
+                d = math.dist(a.pos, b.pos)
+                seen.append((d, blurred(a, b, d), b))
+        return sorted(seen, key=lambda t: t[0])
+
+    def hearing(self, source_pos, exclude, loudness=TALK_RANGE):
+        """People who hear a sound at source_pos, with how clearly."""
+        heard = []
+        for p in self.people:
+            if p in exclude or p.asleep:
+                continue
+            d = math.dist(source_pos, p.pos)
+            effective = d + WALL_DAMPING * self.town.walls_between(source_pos, p.pos)
+            if effective <= loudness:
+                heard.append((p, "clear" if effective <= CLEAR_RANGE else "muffled"))
+        return heard
+
+    def say(self, speaker, listeners, line, channel="spoken"):
+        overheard = self.hearing(speaker.pos, exclude=[speaker, *listeners])
+        to = [l.name for l in listeners]
+        clear = [p.name for p, c in overheard if c == "clear"]
+        text = f"{speaker.name} tells {', '.join(to)}: \"{line}\""
+        muffled = len(overheard) - len(clear)
+        if clear:
+            text += f" Overheard by {', '.join(clear)}."
+        if muffled:
+            text += f" {muffled} more hear{'s' if muffled == 1 else ''} only muffled voices."
+        self.log.write("message", speaker.name, text, to=to, channel=channel, line=line,
+                       place=self.town.place_name(speaker.pos),
+                       overheard_by=[p.name for p, _ in overheard], overheard_clearly=clear)
+        for p, clarity in overheard:
+            if clarity == "clear":
+                t = f"{p.name} overhears {speaker.name} say: \"{line}\""
+            else:
+                t = f"{p.name} hears muffled voices nearby but can't make out the words."
+            self.log.write("perceive", p.name, t, how="overheard", clarity=clarity,
+                           source=speaker.name if clarity == "clear" else None,
+                           content=line if clarity == "clear" else None)
+
+    # --- chatter between residents -------------------------------------------
+    def _chatter(self):
+        awake = [p for p in self.people if not p.asleep]
+        for i, a in enumerate(awake):
+            for b in awake[i + 1:]:
+                if max(abs(a.pos[0] - b.pos[0]), abs(a.pos[1] - b.pos[1])) > 1:
+                    continue
+                if self.town.walls_between(a.pos, b.pos):
+                    continue
+                key = tuple(sorted((a.name, b.name)))
+                if self.turn - self.last_chat.get(key, -CHAT_COOLDOWN) < CHAT_COOLDOWN:
+                    continue
+                friends = b.name in a.friends
+                if self.rng.random() > (0.2 if friends else 0.01):
+                    continue
+                self.last_chat[key] = self.turn
+                speaker, listener = (a, b) if self.rng.random() < 0.5 else (b, a)
+                # someone with a rumor to pass on leads the talk
+                if b.rumor and a.name not in b.told:
+                    speaker, listener = b, a
+                if a.rumor and b.name not in a.told:
+                    speaker, listener = a, b
+                self._converse(speaker, listener, friends)
+
+    def _converse(self, speaker, listener, friends):
+        if speaker.rumor and listener.name not in speaker.told:
+            speaker.told.add(listener.name)
+            if speaker.rumor_from == "voice":
+                line = f"I swear a voice whispered to me: '{speaker.rumor}'"
+                speaker.credibility = max(0.0, speaker.credibility - 0.1)
+            else:
+                line = f"{speaker.rumor_from} told me something: '{speaker.rumor}'"
+            self.say(speaker, [listener], line)
+            self._weigh_rumor(listener, speaker)
+            return
+        if friends:
+            line = self.rng.choice(SMALL_TALK).format(work=speaker.workplace or "market")
+        else:
+            line = "Good day."
+        self.say(speaker, [listener], line)
+
+    def _weigh_rumor(self, listener, speaker):
+        if listener.rumor == speaker.rumor:
+            return
+        doubts = listener.trait == "skeptical" or speaker.credibility < 0.5
+        if doubts:
+            verdict = ("wonders if they are losing their mind" if speaker.rumor_from == "voice"
+                       else "dismisses it as idle gossip")
+            self.log.write("think", listener.name,
+                           f"{listener.name} doesn't believe {speaker.name} and {verdict}.",
+                           source="script", reasoning=f"trait {listener.trait}, {speaker.name}'s credibility {speaker.credibility:.2f}",
+                           feeling="uneasy", about=speaker.name)
+        else:
+            listener.rumor, listener.rumor_from = speaker.rumor, speaker.name
+            self.log.write("think", listener.name,
+                           f"{listener.name} believes {speaker.name} and will pass the story on.",
+                           source="script", reasoning=f"trusts {speaker.name} (credibility {speaker.credibility:.2f})",
+                           feeling="intrigued", rumor=speaker.rumor)
+
+    # --- the ghost ------------------------------------------------------------
+    def whisper(self, target, text):
+        self.log.write("person", "ghost", f"The ghost whispers to {target.name}: \"{text}\"",
+                       action="whisper", to=target.name, content=text)
+        if target.asleep:
+            self.log.write("perceive", target.name, f"{target.name} stirs in their sleep, half-dreaming a voice.",
+                           how="whispered", source="ghost", asleep=True, content=None)
+            self.log.write("think", target.name, f"{target.name} will remember only a strange dream.",
+                           source="script", reasoning="asleep when the voice came", feeling="restless")
+            return
+        self.log.write("perceive", target.name, f"{target.name} hears a voice from nowhere: \"{text}\"",
+                       how="whispered", source="ghost", content=text)
+        trait = target.trait
+        if trait == "skeptical":
+            self.log.write("think", target.name, f"{target.name} shrugs the voice off as tiredness.",
+                           source="script", reasoning="voices are not real", feeling="annoyed")
+        elif trait == "credulous":
+            target.rumor, target.rumor_from, target.told = text, "voice", set()
+            self.log.write("think", target.name, f"{target.name} believes the voice and wants to tell friends.",
+                           source="script", reasoning="the voice must know something", feeling="excited")
+        elif trait == "nervous":
+            self._set_plan(target, Plan("hide", target.home, self.turn + 60, "hide at home after hearing a voice"))
+            self.log.write("think", target.name, f"{target.name} is frightened and hurries home.",
+                           source="script", reasoning="something unnatural is happening", feeling="afraid")
+        elif trait == "dutiful":
+            if target.job in ("officer", "detective"):
+                self.log.write("think", target.name, f"{target.name}, an officer, makes a note of the voice and keeps working.",
+                               source="script", reasoning="duty first", feeling="unsettled")
+            else:
+                self._set_plan(target, Plan("report", "Police Station", self.turn + 90,
+                                            "report the voice to the police", action="report", payload=text))
+                self.log.write("think", target.name, f"{target.name} decides the police should know about this.",
+                               source="script", reasoning="it is my duty to report strange things", feeling="worried")
+        elif trait == "curious":
+            place = self._mentioned_place(text)
+            if place:
+                self._set_plan(target, Plan("investigate", place, self.turn + 60,
+                                            f"see what is at the {place}", action="investigate"))
+                self.log.write("think", target.name, f"{target.name} wants to see what is at the {place}.",
+                               source="script", reasoning=f"the voice mentioned the {place}", feeling="curious")
+            else:
+                self._set_plan(target, Plan("wander", "street", self.turn + 30, "look for the source of the voice"))
+                self.log.write("think", target.name, f"{target.name} wanders off looking for whoever spoke.",
+                               source="script", reasoning="there must be someone hiding nearby", feeling="curious")
+
+    def _mentioned_place(self, text):
+        low = text.lower()
+        for name in self.town.buildings:
+            words = [name.lower(), name.split()[0].lower()]
+            if any(w in low for w in words if w not in ("house", "town")):
+                return name
+        return None
+
+    def _set_plan(self, p, plan):
+        p.plan = plan
+        p.current = None  # force the goal to be recomputed next turn

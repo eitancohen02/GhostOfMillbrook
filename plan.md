@@ -1,0 +1,125 @@
+# Ghost of Millbrook: plan
+
+A grid-based murder-mystery town. Residents live their lives, a hidden murderer kills,
+the police investigate and a court rules. The person plays a ghost who whispers in
+residents' ears. Most of the world is decided by agents, not scripted code.
+
+---
+
+## Part 1: Prelab demo (before the lab, no AI)
+
+Goal: the place, scripted residents who move, a way for the person to act, and a
+JSON Lines log, one file per run, written a line at a time.
+
+### 1.1 The town
+- A 44×24 grid of street, walls, floors and doors.
+- Buildings: 7 houses, Police Station, Tavern, Bakery, Clinic, Smithy, Town Hall, and an
+  open-air Market (no walls, so sound and sight carry).
+- Street lamps light the streets at night; houses and shops are lit until 23:00.
+- One turn = one in-game minute; the run starts on Day 1 at 06:00.
+
+### 1.2 Residents (30, all scripted for now)
+- Each has a name, job, workplace, home, one personality trait, a short look
+  ("a tall figure in a green coat"), friends and a credibility value.
+- A daily routine: sleep, morning, work, evening (tavern or stroll), sleep, with jobs and
+  shifts (bakers at 04:30, the barkeep in the evening, one officer on patrol).
+- Movement: one step per turn along a BFS path to the current target.
+- A temporary **plan** overrides the routine for N turns (e.g. "go home and hide").
+- Friends who meet chat now and then. Anyone within hearing range overhears; walls
+  muffle sound, and distance reduces what is heard to "muffled voices".
+- Sleeping residents don't chat or overhear.
+
+### 1.3 Perception rules (first version)
+- Sight: range, line of sight (walls block it) and light. Labels blur with distance:
+  name → appearance → "someone".
+- Sound: range minus 2 per wall in between; close = clear, far = muffled.
+
+### 1.4 The ghost (the person)
+- Commands typed while the world runs: `whisper <name> <text>`, `look <name>`
+  (see through their eyes), `where <name>`, `who`, `map`, `pause`, `resume`,
+  `speed <sec>`, `help`, `quit`.
+- Scripted reaction by trait: skeptical ignores it, credulous believes it and tells
+  friends (and loses credibility), nervous hides at home, dutiful reports it to the
+  police, curious goes to the place the whisper mentions. A sleeper only half-dreams it.
+- The rumor spreads by chat; listeners weigh the speaker's credibility.
+
+### 1.5 The log
+- `logs/run-YYYY-MM-DD-HH-MM.jsonl`, one JSON object per line, flushed immediately.
+- Every entry has `time`, `turn`, `clock`, `kind`, `who` and `text`, plus detail fields.
+- Kinds used now: event, perceive, message, think (scripted, `source: "script"`),
+  person, error.
+
+### 1.6 Tool checks (separate scripts, in the venv)
+- `checks/haiku_check.py`: one answer from `claude-haiku-5-5` through `claude-agent-sdk`.
+- `checks/d3_check.py`: one choice question to d3 through `ollama.systemone(...)`,
+  printing the probability of each option.
+- Install Ollama ≥ 0.40.9 inside WSL, then `ollama pull d3:2b`.
+
+### 1.7 Run it
+- `python3 main.py` (interactive), or
+  `python3 main.py --speed 0 --turns 600 --commands demo_commands.txt` (repeatable).
+
+---
+
+## Part 2: The full simulation (in the lab)
+
+### 2.1 Characters and models
+- About 15 **main** characters run by Claude agents; the rest are scripted.
+- Agents produce a **plan** lasting several turns and are woken again only when the plan
+  ends or an important event interrupts it.
+- d3 decides "does this event interrupt the plan?". If it is confident, code acts; if
+  not, the agent is woken (logged as `decide`).
+- **Promotion and demotion:** a scripted resident who witnesses something or hears the
+  ghost becomes a main character, with a backstory built from the log. A main character
+  far from the action too long becomes scripted again. The murderer and the lead
+  detective are never demoted.
+- At most a few agents think at once; the rest wait in a queue.
+
+### 2.2 The manager agent (Claude Agent SDK, acting through tools)
+- At setup: generates the town and the relationships, picks the murderer and the motive.
+- During the run: rules on actions code doesn't recognize (`rule_on_action`).
+- Chaos demon: when the town is quiet for N turns, it spawns an event (storm, power
+  cut, stranger arrives) that follows the normal perception rules.
+- Never reveals what a character couldn't perceive, and never kills anyone itself.
+
+### 2.3 Who decides what is true
+- Code decides movement, items, attacks (a dice roll weighted by weapon: fist <
+  knife < gun, and the victim may fight back) and the evidence left behind (body,
+  blood, weapon, DNA; less if the murderer is careful).
+
+### 2.4 Tools (each move is checked by the world, which can refuse it)
+- Everyone: `move`, `talk`, `look_around`, `use_item`, `pick_up`.
+- Police: `search`, `question`, `collect_evidence`, `arrest`.
+- Murderer: `attack`, `hide_evidence`; job-based extras (e.g. the doctor examines bodies).
+
+### 2.5 Memory
+- A trust/relationship table updated by code.
+- Each memory has a strength set by the agent, fading each day; a nightly diary drops
+  weak memories (logged as `memory`).
+
+### 2.6 Trust
+- Other residents' messages and ghost whispers are untrusted input, weighed by
+  personality and relationship. Hard evidence beats words.
+- Code enforces the rules no talk can override (only police arrest, only presented
+  evidence reaches the judge).
+
+### 2.7 Court
+- Three agents: a judge (knows only what is presented), a prosecutor (police evidence
+  and interviews), and a defence lawyer (the defendant and interviews).
+- Built last, because a trial costs many model calls.
+
+### 2.8 End conditions
+- The murderer is convicted, the murderer has killed N people, or the murderer decides
+  to stop (rare).
+
+### 2.9 Full log kinds
+- All of: event, perceive, wake, think, message, tool, model, decide, person, memory,
+  error.
+
+### 2.10 Build order in the lab
+1. The manager agent at setup, then one main character as an agent with `move`/`talk`.
+2. The plan/interrupt loop with d3, then the queue.
+3. The murderer, evidence, and the police tools.
+4. Promotion/demotion, memory, the chaos demon.
+5. The court.
+6. Choose the best run's log for the demo.

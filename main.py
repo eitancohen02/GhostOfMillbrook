@@ -1,0 +1,98 @@
+"""Ghost of Millbrook: prelab version (scripted residents, no AI).
+
+Run:  python3 main.py                      # interactive, type 'help'
+      python3 main.py --speed 0 --turns 600 --commands demo_commands.txt
+"""
+
+import argparse
+import queue
+import sys
+import threading
+import time
+from pathlib import Path
+
+from millbrook.ghost import Ghost
+from millbrook.runlog import RunLog
+from millbrook.world import World
+
+ROOT = Path(__file__).resolve().parent
+ECHO_KINDS = {"message", "think", "person", "error"}
+
+
+def read_commands(path):
+    """Command file lines look like '45: whisper Mara the baker is hiding something'."""
+    schedule = {}
+    for raw in Path(path).read_text().splitlines():
+        raw = raw.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        turn, _, cmd = raw.partition(":")
+        schedule.setdefault(int(turn), []).append(cmd.strip())
+    return schedule
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--seed", type=int, default=None, help="random seed (default: random)")
+    ap.add_argument("--speed", type=float, default=0.3, help="seconds per turn")
+    ap.add_argument("--turns", type=int, default=0, help="stop after this many turns (0 = run until quit)")
+    ap.add_argument("--commands", help="file of scheduled ghost commands, 'turn: command'")
+    ap.add_argument("--quiet", action="store_true", help="print less to the console")
+    args = ap.parse_args()
+
+    seed = args.seed if args.seed is not None else int(time.time()) % 100000
+    log = RunLog(ROOT / "logs")
+
+    def echo(entry):
+        if args.quiet and entry["kind"] != "person":
+            return
+        if entry["kind"] in ECHO_KINDS or (entry["kind"] == "event" and entry["who"] == "world" and entry.get("cause") != "setup"):
+            print(f"[{entry['clock']}] {entry['text']}", flush=True)
+
+    log.listeners.append(echo)
+    world = World(log, seed)
+    ghost = Ghost(world)
+    control = {"paused": False, "speed": args.speed, "running": True}
+    schedule = read_commands(args.commands) if args.commands else {}
+
+    print(f"Ghost of Millbrook — seed {seed}, logging to {log.path.relative_to(ROOT)}")
+    print("Type 'help' for ghost commands.\n")
+
+    commands = queue.Queue()
+    if sys.stdin.isatty():
+        def reader():
+            for line in sys.stdin:
+                commands.put(line)
+            commands.put("quit")
+        threading.Thread(target=reader, daemon=True).start()
+
+    reason = "quit by the ghost"
+    try:
+        while control["running"]:
+            for cmd in schedule.pop(world.turn, []):
+                print(f"> {cmd}")
+                ghost.handle(cmd, control)
+            while not commands.empty():
+                ghost.handle(commands.get(), control)
+            if not control["running"]:
+                break
+            if control["paused"]:
+                time.sleep(0.05)
+                continue
+            world.step()
+            if world.minute_of_day % 60 == 0 and not args.quiet:
+                print(f"-- {world.clock_text()} --", flush=True)
+            if args.turns and world.turn >= args.turns:
+                reason = f"reached {args.turns} turns"
+                break
+            if control["speed"]:
+                time.sleep(control["speed"])
+    except KeyboardInterrupt:
+        reason = "interrupted"
+    log.write("event", "world", f"The run ends ({reason}) at {world.clock_text()}.", cause=reason)
+    log.close()
+    print(f"\nLog written to {log.path}")
+
+
+if __name__ == "__main__":
+    main()
