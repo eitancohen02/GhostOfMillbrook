@@ -31,6 +31,9 @@ PANEL_EDGE = (70, 62, 84)
 TEXT = (232, 226, 212)
 DIM = (150, 144, 134)
 GHOST = (186, 140, 255)
+FFWD_CAUSES = {"sound", "report", "investigation", "dna test", "arrest", "released", "truth revealed"}
+FFWD_MAX_TURNS = 24 * 60           # fast-forward gives up after a whole day of nothing
+FFWD_FRAME_S = 0.03                # simulation time per frame while fast-forwarding
 SOUND_MS = 1800                      # how long a sound wave takes to spread and fade
 SOUND_C = {"a scream": (255, 90, 110), "a gunshot": (255, 170, 60)}
 
@@ -145,6 +148,7 @@ class App:
         self.sounds = []          # (start_ms, color, loudness, {tile: distance after walls})
         self.selected = None
         self.reveal = False
+        self.ffwd = None          # (start turn, why it stopped) while fast-forwarding
         self.input = ""
         self.prev_pos = {p.name: p.pos for p in world.people}
         self.last_step = time.monotonic()
@@ -160,9 +164,19 @@ class App:
         for line in str(text).splitlines():
             self.feed.append(("ui", self.world.clock_text(), line, False))
 
+    def interesting(self, e):
+        """Worth stopping a fast-forward for: what the town would notice (plus secrets under F2)."""
+        if e.get("secret"):
+            return self.reveal and e["kind"] == "event" and e.get("cause") in ("murder attempt", "theft", "carelessness")
+        return (e["kind"] == "event" and e.get("cause") in FFWD_CAUSES
+                or e["kind"] == "perceive" and "victim" in e           # a body is found
+                or e["kind"] == "think" and e["who"] == "police")       # the police change their mind
+
     def on_log(self, e):
         now = pygame.time.get_ticks()
         kind, who = e["kind"], e["who"]
+        if self.ffwd and self.interesting(e):
+            self.stop_ffwd(e["text"])
         if kind == "message":
             self.bubbles[who] = (e.get("line", e["text"]), TEXT, now + BUBBLE_MS, False, self.world.turn)
             for name in e.get("overheard_clearly", []):
@@ -210,12 +224,28 @@ class App:
                 fx.fill((*color, int(alpha * fade)), (x * T, y * T, T, T))
 
     # --- simulation -------------------------------------------------------
+    def start_ffwd(self):
+        self.ffwd = self.world.turn
+        self.control["paused"] = False
+        self.selected = None
+        self.ui_line("Fast-forward: skipping ahead until something happens (F3 again to stop).")
+
+    def stop_ffwd(self, why):
+        if self.ffwd is None:
+            return
+        skipped = self.world.turn - self.ffwd
+        self.ffwd = None
+        self.ui_line(f"Fast-forward stopped after {skipped // 60}h {skipped % 60:02d}m: {why}")
+
     def advance(self):
         if self.world.finished:
             self.control["paused"] = True
             self.control["reason"] = self.world.finished
         if self.control["paused"]:
             self.last_step = time.monotonic()
+            return
+        if self.ffwd is not None:
+            self.fast_forward()
             return
         speed = self.control["speed"]
         steps = 0
@@ -238,9 +268,24 @@ class App:
                 self.control["reason"] = f"reached {limit} turns"
                 break
 
+    def fast_forward(self):
+        """Run as many turns as fit in one frame, until something interesting is logged."""
+        end = time.monotonic() + FFWD_FRAME_S
+        while self.ffwd is not None and time.monotonic() < end:
+            for cmd in self.schedule.pop(self.world.turn, []):
+                self.ui_line(f"> {cmd}")
+                self.ghost.handle(cmd, self.control)
+            self.prev_pos = {p.name: p.pos for p in self.world.people}
+            self.world.step()
+            self.last_step = time.monotonic()
+            if self.world.finished:
+                self.stop_ffwd(self.world.finished)
+            elif self.ffwd is not None and self.world.turn - self.ffwd >= FFWD_MAX_TURNS:
+                self.stop_ffwd("a whole day passed quietly.")
+
     def frac(self):
         speed = self.control["speed"]
-        if speed <= 0 or self.control["paused"]:
+        if speed <= 0 or self.control["paused"] or self.ffwd is not None:
             return 1.0
         return min(1.0, (time.monotonic() - self.last_step) / speed)
 
@@ -294,6 +339,11 @@ class App:
                     self.input = ""
                 else:
                     self.selected = None
+            elif ev.key == pygame.K_F3 and not self.world.finished:
+                if self.ffwd is None:
+                    self.start_ffwd()
+                else:
+                    self.stop_ffwd("stopped by you.")
             elif ev.key == pygame.K_F2:
                 self.reveal = not self.reveal
                 self.ui_line("Secrets revealed: the murderer is outlined in red." if self.reveal else "Secrets hidden.")
@@ -604,10 +654,10 @@ class App:
         if dark >= 0.5:
             pygame.draw.circle(s, PANEL, (24, self.HUD_H // 2 - 3), 8)
         s.blit(self.txt(self.f_big, self.world.clock_text(), TEXT), (38, 10))
-        state = "PAUSED" if self.control["paused"] else (
+        state = "FAST-FORWARD" if self.ffwd is not None else "PAUSED" if self.control["paused"] else (
             "fastest" if self.control["speed"] <= 0 else f"{self.control['speed']:.2f}s / minute")
         s.blit(self.txt(self.f, f"turn {self.world.turn}   {state}", DIM), (210, 13))
-        hint = "click a resident · type + Enter to whisper · Tab pause · Up/Down speed · Esc deselect · F2 secrets"
+        hint = "click a resident · type + Enter to whisper · Tab pause · Up/Down speed · F3 skip ahead · Esc deselect · F2 secrets"
         img = self.txt(self.f_small, hint, DIM)
         s.blit(img, (self.WIN_W - img.get_width() - 12, 14))
 
