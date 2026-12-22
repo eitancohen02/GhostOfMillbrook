@@ -166,6 +166,9 @@ JSON Lines log, one file per run, written a line at a time.
   `plan` question when a plan ends or the routine moves on, `spoken_to` when someone talks to an agent, a wake
   budget (1 per 30 turns, 8 per day), several `--agent`s. Seed 7 with the detective and Ilse: about 9 calls
   for Edda and 4 for Ilse in 28 hours, $0.02; agent Ilse reported the first body instead of fleeing.
+- Merged from round 2: agents learn their own results (their events reach their inbox); the d3-first mind.
+  On branches, not merged: `phase2-police` (`--agent murderer`, all its questions secret, a `later` hunt option),
+  and the plans for night locks, police tools, the speaker waiting, memory and diary, the d3 threshold and the cap.
 - Decided: a $3 spending cap per run (then agents fall back to scripted rules); `--manager` stays opt-in.
 - Round 1, in parallel (one subagent, worktree and branch each): `phase2-manager` (--setup replay, new
   kinds of places), `phase2-view` (calm "now" view, open an agent's details), `phase2-actions` (`move`,

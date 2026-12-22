@@ -36,6 +36,10 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
   prelab rules. A lab mind (d3, Claude) answers the same questions; a failed or invalid answer logs an `error`
   and falls back to the script
 - `millbrook/manager.py`: the game manager (`save`, `replay`, `load_calls` for setups); runs before the world exists; tools checked by code (`assign_roles`, `design_map`, `set_relationships`, `choose_murderer`), random setup on failure
+- `millbrook/d3_mind.py`: the d3-first mind for agents other than the detective and killer: code first (nothing new:
+  keep the routine), then d3 (logged as `decide`), then Claude when d3's confidence is below `THRESHOLD` (0.5, not yet
+  calibrated; d3's confidence is 1 - normalized entropy, stricter than the top probability). Needs Ollama with d3:2b.
+  `--agent` picks the mind by role; `--no-d3` gives every agent Claude only
 - `millbrook/claude_mind.py`: `ClaudeMind`, a Haiku agent with in-process tools `choose`, and `move`/`talk` when the
   Question lists them (`q.tools`; Answer has `action` and `talks`); logs wake, tool, model, think. Tools check a
   snapshot from `World.action_context` in the worker thread; the world checks again when applying
