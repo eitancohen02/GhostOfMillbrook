@@ -6,6 +6,7 @@ then scaled up by a whole number so the pixels stay crisp. Text is drawn afterwa
 screen resolution.
 """
 
+import itertools
 import math
 import os
 import time
@@ -172,6 +173,11 @@ class App:
         self.reply = (0, [])      # (ticks, lines): the latest answer to a typed command
         self.quiet_ui = False     # set while a click runs 'look' (the side panel shows it)
         self.text_cache = {}
+        self.minds = {}           # resident -> their agent's calls and totals, collected from the log
+        self.mind_cache = {}      # laid-out lines of the call shown in the side panel
+        self.call_ids = itertools.count()
+        self.side_scroll = 0      # how far the agent section is scrolled (mouse wheel)
+        self.scroll_for = None
         self.fit_cache = {}
         self.bubbles = {}         # name -> (text, color, expires_ms, thought, turn)
         self.rings = {}           # name -> (color, expires_ms, turn)
@@ -276,6 +282,38 @@ class App:
             self.notable.append((e["clock"], e["text"], note, bool(e.get("secret"))))
         if who == "ghost" and kind == "error":       # a typed command the world ignored
             self.reply = (now, [e["text"]])
+        self.collect_mind(e)
+
+    def collect_mind(self, e):
+        """Group an agent's entries by wake-up: wake, then tool calls, model, and think (or error)."""
+        kind, who = e["kind"], e["who"]
+        if who.lower() not in self.world.by_name:      # the manager and the police are not residents
+            return
+        secret = bool(e.get("secret"))
+        if kind == "wake":
+            m = self.minds.setdefault(who, {"calls": deque(maxlen=30), "n": [0, 0], "cost": [0.0, 0.0]})
+            m["calls"].append({"wake": e, "tools": [], "model": None, "think": None, "error": None,
+                               "secret": secret, "v": 0, "id": next(self.call_ids)})
+            m["n"][secret] += 1
+            return
+        m = self.minds.get(who)
+        if not m or not m["calls"]:
+            return
+        call = m["calls"][-1]
+        if call["think"] or call["error"]:              # that wake-up is settled; this entry is not part of it
+            return
+        if kind == "tool":
+            call["tools"].append(e)
+        elif kind == "model":
+            call["model"] = e
+            m["cost"][call["secret"]] += e.get("estimated_cost_usd") or 0.0
+        elif kind == "think" and e.get("source") not in (None, "script"):
+            call["think"] = e
+        elif kind == "error" and e.get("mind") not in (None, "script"):
+            call["error"] = e
+        else:
+            return
+        call["v"] += 1
 
     def add_sound(self, e, now):
         """Work out once how far the sound carries to each tile: distance, plus a cost per wall."""
@@ -453,6 +491,9 @@ class App:
                             self.ghost.handle(f"look {best.name}", self.control)
                         finally:
                             self.quiet_ui = False
+        elif ev.type == pygame.MOUSEWHEEL:
+            if pygame.mouse.get_pos()[0] >= self.MAP_W:
+                self.side_scroll = max(0, self.side_scroll - ev.y * 51)
         elif ev.type == pygame.TEXTINPUT:
             self.input += ev.text
         elif ev.type == pygame.KEYDOWN:
@@ -896,14 +937,146 @@ class App:
         pygame.draw.rect(s, (120, 210, 120), (x0 + 92, y + 3, int(150 * p.credibility), 10))
         pygame.draw.rect(s, (24, 20, 28), (x0 + 92, y + 3, 150, 10), 1)
         y += 26
+        agent = self.minds.get(p.name) or {"calls": [], "n": [0, 0], "cost": [0.0, 0.0]}
+        if not (getattr(p.mind, "slow", False) or any(not c["secret"] or self.reveal for c in agent["calls"])):
+            agent = None                      # not an agent (secret calls alone must not give anything away)
         seen = self.world.visible_to(p)
         s.blit(self.txt(self.f, f"sees ({len(seen)}):", DIM), (x0, y))
         y += 20
-        for d, label, other in seen[:12]:
+        shown = 3 if agent else 12            # leave room for what the agent thought
+        for d, label, other in seen[:shown]:
             s.blit(self.txt(self.f_small, f"· {label}  ({d:.0f} m)", (250, 230, 160)), (x0 + 6, y))
+            y += 17
+        if len(seen) > shown:
+            s.blit(self.txt(self.f_small, f"· and {len(seen) - shown} more", DIM), (x0 + 6, y))
             y += 17
         if not seen:
             s.blit(self.txt(self.f_small, "· nobody" if not p.asleep else "· nothing (asleep)", DIM), (x0 + 6, y))
+            y += 17
+        if agent:
+            self.draw_mind(p, agent, x0, y + 10, width)
+
+    def mind_lines(self, call, width):
+        """One agent call laid out as lines (font, text, color, height, indent), cached until it changes."""
+        key = (call["id"], call["v"], width)
+        lines = self.mind_cache.get(key)
+        if lines is not None:
+            return lines
+        if len(self.mind_cache) > 50:
+            self.mind_cache.clear()
+        lines = []
+        f, fs = self.f, self.f_small
+
+        def add(text, color=TEXT, font=fs, bullet=False):
+            dx = font.size("· ")[0] if bullet else 0
+            for k, ln in enumerate(wrap(font, text, width - dx)):
+                lines.append((font, ("· " if k == 0 else "") + ln if bullet else ln, color, font.get_linesize(),
+                              0 if k == 0 else dx))
+
+        def gap(h=6):
+            lines.append((fs, "", TEXT, h, 0))
+        w, model, think, err = call["wake"], call["model"], call["think"], call["error"]
+        if call["secret"]:
+            add("[secret] the murderer's own thoughts", NOTABLE_C["secret"])
+        add(f"{w['clock']}: woken for a {w.get('reason', '?')} question", DIM)
+        add(w["text"].split(": ", 1)[-1], TEXT, f)
+        if model:
+            read = sum(model.get(k) or 0 for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens"))
+            toks = f" · {read} in / {model.get('output_tokens') or 0} out tokens"
+            cost = model.get("estimated_cost_usd")
+            add(f"answered in {(model.get('duration_ms') or 0) / 1000:.1f} s"
+                + (f" · about ${cost:.4f}" if cost else "") + toks, DIM)
+        if err:
+            add(f"failed ({err.get('error', '?')}); the script decided instead", NOTABLE_C["secret"])
+        elif not model:
+            add("still thinking…", KIND_C["think"])
+        args = next((t.get("args") for t in call["tools"] if t.get("accepted")), None)
+        if think:
+            args = {"thought": think["text"], "feeling": think.get("feeling"), "reasoning": think.get("reasoning"),
+                    "option": think.get("choice")}
+        if args:
+            gap()
+            add(f"thought: {args.get('thought', '')}", KIND_C["think"], f)
+            add(f"felt {args.get('feeling') or '?'} · chose {args.get('option') or '?'}", TEXT)
+            if args.get("reasoning"):
+                add(f"why: {args['reasoning']}", TEXT)
+        for t in call["tools"]:
+            if not t.get("accepted"):
+                add(f"refused: choose('{(t.get('args') or {}).get('option', '')}'): {t.get('refusal')}",
+                    NOTABLE_C["secret"])
+        if model and model.get("said"):
+            add(f"said: {model['said']}", TEXT)
+        inbox = w.get("inbox") or []
+        gap()
+        total = w.get("inbox_items", len(inbox))
+        add(f"perceived since last time ({total}" + (f", last {len(inbox)} shown" if total > len(inbox) else "") + "):",
+            DIM, f)
+        for item in inbox:
+            add(item, (250, 230, 160), fs, True)
+        if not inbox:
+            add("· nothing new", DIM)
+        if model and model.get("prompt"):
+            gap()
+            add("the prompt it read:", DIM, f)
+            told, folded = {f"- {item}" for item in inbox}, False
+            for para in model["prompt"].split("\n"):
+                if para in told:                    # the perceptions listed above: one line for all of them
+                    if not folded:
+                        add(f"- (the {len(inbox)} perceptions above)", (190, 184, 170), fs)
+                    folded = True
+                elif para.strip():
+                    add(para, (190, 184, 170), fs)
+                else:
+                    gap(5)
+        self.mind_cache[key] = lines
+        return lines
+
+    def draw_mind(self, p, agent, x0, y, width):
+        """What the agent behind this resident perceived, thought and cost; scrolls with the mouse wheel."""
+        s = self.screen
+        calls = [c for c in agent["calls"] if not c["secret"] or self.reveal]
+        n, cost = agent["n"][0], agent["cost"][0]
+        if self.reveal:
+            n, cost = n + agent["n"][1], cost + agent["cost"][1]
+        pygame.draw.line(s, PANEL_EDGE, (x0, y - 5), (x0 + width, y - 5))
+        model = (calls[-1]["wake"].get("model") if calls else None) or "Claude"
+        s.blit(self.txt(self.f, f"Agent mind ({model})", JOB_C["clerk"]), (x0, y))
+        y += 20
+        total = f"{n} call{'s' * (n != 1)} · about ${cost:.4f} in all"
+        if self.reveal and agent["n"][1]:
+            total += f" ({agent['n'][1]} secret)"
+        t = self.world.thinking.get(p.name)
+        if t and (not t.q.secret or self.reveal):
+            total += f" · thinking now ({t.q.kind}, {self.world.turn - t.turn} min)"
+        for ln in wrap(self.f_small, total, width):
+            s.blit(self.txt(self.f_small, ln, DIM), (x0, y))
+            y += 17
+        y += 4
+        bottom = self.HUD_H + self.MAP_H + self.FEED_H - 8
+        if not calls:
+            s.blit(self.txt(self.f_small, "No calls yet.", DIM), (x0, y))
+            return
+        lines = self.mind_lines(calls[-1], width)
+        if self.scroll_for != (p.name, calls[-1]["id"]):   # a new resident or a new call starts at the top
+            self.scroll_for, self.side_scroll = (p.name, calls[-1]["id"]), 0
+        height = sum(line[3] for line in lines)
+        room = bottom - y
+        self.side_scroll = min(self.side_scroll, max(0, height - room + 18))
+        clip = s.get_clip()
+        s.set_clip(pygame.Rect(x0 - 4, y, width + 8, room))
+        ly = y - self.side_scroll
+        for font, text, color, h, dx in lines:
+            if ly + h > y and ly < bottom and text:
+                s.blit(self.txt(font, text, color), (x0 + dx, ly))
+            ly += h
+        s.set_clip(clip)
+        if height > room:
+            more = "scroll for more ▾" if ly > bottom else "▴ scroll up"
+            img = self.txt(self.f_small, more, (10, 8, 16))
+            tag = pygame.Rect(x0 + width - img.get_width() - 8, bottom - img.get_height() - 2, img.get_width() + 8,
+                              img.get_height() + 2)
+            pygame.draw.rect(s, (200, 190, 230), tag)
+            s.blit(img, (tag.x + 4, tag.y + 1))
 
     def story_line(self):
         """Where the case stands, in one line (only what the town knows, plus the murderer under F2)."""
