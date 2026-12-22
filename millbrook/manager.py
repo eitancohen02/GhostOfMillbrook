@@ -14,11 +14,16 @@ If roles are never accepted, the whole setup is random.
 
 Everything the manager writes is secret (it gives the murderer away), so the UI shows it
 only under F2. Logged: wake, tool (each call, accepted or refused), model, think.
+
+The accepted calls can be saved as a setup file (`save`) and replayed later without a
+model call (`replay`, from that file or from a run log), so runs can share one town.
 """
 
-from claude_agent_sdk import ClaudeAgentOptions, create_sdk_mcp_server, tool
-
+import json
 from collections import Counter
+from pathlib import Path
+
+from claude_agent_sdk import ClaudeAgentOptions, create_sdk_mcp_server, tool
 
 from .claude_mind import run_agent, usage_details
 from .people import JOBS, NAMES, TRAITS
@@ -26,6 +31,7 @@ from .town import BIG, MAX_HOUSES, MAX_SIZE, MIN_SIZE, PUBLIC, Town, layout_prob
 
 MODEL = "claude-sonnet-5-6"   # the CLI warns "unrecognized_model" but serves it
 POLICE = ("officer", "detective")
+ORDER = ("assign_roles", "design_map", "set_relationships", "choose_murderer")
 TIE_KINDS = {"friend": "friends (they chat and share news)", "rival": "rivals",
              "debt": "a owes b money", "old_love": "former lovers"}
 
@@ -41,9 +47,17 @@ class Manager:
     def __init__(self, log, model=MODEL):
         self.log, self.model = log, model
         self.choices = {}       # what the manager settled, by tool name
+        self.calls = {}         # the accepted calls' arguments, by tool name (for a setup file)
 
     def secret(self, kind, text, **details):
         self.log.write(kind, "manager", text, secret=True, **details)
+
+    def call(self, name, args):
+        """Check one tool call; remember its arguments if accepted. Returns (ok, message)."""
+        ok, message = getattr(self, "_" + name)(args)
+        if ok:
+            self.calls[name] = args
+        return ok, message
 
     # --- tools: each returns (ok, message); message explains a refusal ---------------
     def _assign_roles(self, args):
@@ -189,8 +203,7 @@ class Manager:
         tools = [self._make_tool("assign_roles",
                                  "Give every resident a job, a personality trait and a one-sentence backstory.",
                                  {"residents": ({"type": "array", "items": resident}, "all 30 residents, once each"),
-                                  "reasoning": ("string", "the idea behind this cast, in one or two sentences")},
-                                 self._assign_roles),
+                                  "reasoning": ("string", "the idea behind this cast, in one or two sentences")}),
                  self._make_tool("design_map",
                                  "Lay out the town: every building's position, size and door, and who lives in each house.",
                                  {"buildings": ({"type": "array", "items": {"type": "object", "properties": {
@@ -202,8 +215,7 @@ class Manager:
                                                    "description": "houses only: who lives here"}},
                                      "required": ["name", "x", "y", "w", "h", "door"]}},
                                      "the seven public places plus 1 to 9 houses"),
-                                  "reasoning": ("string", "how the layout fits these people, in one or two sentences")},
-                                 self._design_map),
+                                  "reasoning": ("string", "how the layout fits these people, in one or two sentences")}),
                  self._make_tool("set_relationships",
                                  "Set who is tied to whom: friends, rivals, debts and old loves.",
                                  {"ties": ({"type": "array", "items": {"type": "object", "properties": {
@@ -212,8 +224,7 @@ class Manager:
                                      "note": {"type": "string", "description": "a few words, e.g. 'since school'"}},
                                      "required": ["a", "b", "kind", "note"]}},
                                      "20 to 160 ties; for debt, a owes b; everyone needs at least one friend"),
-                                  "reasoning": ("string", "the shape of the town's ties, in one sentence")},
-                                 self._set_relationships),
+                                  "reasoning": ("string", "the shape of the town's ties, in one sentence")}),
                  self._make_tool("choose_murderer",
                                  "Pick the murderer, their first target, the motive and how careful they are.",
                                  {"murderer": ("string", "a civilian resident's name"),
@@ -221,8 +232,7 @@ class Manager:
                                   "motive": ("string", "a short phrase that completes '<murderer> ...' and "
                                              "calls the target 'them', e.g. 'owes them a fortune and cannot pay'"),
                                   "careful": ("number", "0.2 (sloppy, leaves DNA and the weapon) to 0.9 (meticulous)"),
-                                  "reasoning": ("string", "why this makes a good mystery, in one or two sentences")},
-                                 self._choose_murderer)]
+                                  "reasoning": ("string", "why this makes a good mystery, in one or two sentences")})]
         options = ClaudeAgentOptions(
             model=self.model, system_prompt=SYSTEM,
             mcp_servers={"manager": create_sdk_mcp_server("manager", tools=tools)},
@@ -237,13 +247,37 @@ class Manager:
         self.secret("model", f"The game manager ({self.model}) finished in {result.duration_ms / 1000:.1f}s"
                     + (f", about ${result.total_cost_usd:.4f}" if result.total_cost_usd else "") + ".",
                     model=self.model, question="setup", **usage_details(result), said=said.strip() or None)
-        for name in ("assign_roles", "design_map", "set_relationships", "choose_murderer"):
+        self._report_gaps()
+        return self.choices
+
+    def _report_gaps(self):
+        for name in ORDER:
             if name not in self.choices:
                 self.log.write("error", "manager", f"The game manager never made a valid {name} call; "
                                      "the random setup fills the gap.", fallback="random", tool=name)
+
+    # --- setup files ----------------------------------------------------------------
+    def save(self, path):
+        """Write the accepted calls as a setup file that `replay` (and --setup) can reuse."""
+        Path(path).write_text(json.dumps({"model": self.model, "calls": self.calls}, indent=1,
+                                         ensure_ascii=False) + "\n", encoding="utf-8")
+
+    def replay(self, path):
+        """Set the town up again from a setup file or a run log, with no model call.
+        Every call is checked again, so a hand-edited file is held to the same rules."""
+        calls = load_calls(path)
+        for name in ORDER:
+            if name not in calls:
+                continue
+            ok, message = self.call(name, calls[name])
+            self.secret("tool", f"Replayed {name} from {Path(path).name}" + ("" if ok else f": refused, {message}."),
+                        tool=name, args=calls[name], accepted=ok, refusal=None if ok else message, replayed=True)
+        self.log.write("event", "manager", f"The town was replayed from {path} (no model call).",
+                       cause="setup", replayed=str(path), tools=[n for n in ORDER if n in self.choices])
+        self._report_gaps()
         return self.choices
 
-    def _make_tool(self, name, description, fields, check):
+    def _make_tool(self, name, description, fields):
         schema = {"type": "object",
                   "properties": {k: ({**t, "description": d} if isinstance(t, dict) else {"type": t, "description": d})
                                  for k, (t, d) in fields.items()},
@@ -251,7 +285,7 @@ class Manager:
 
         @tool(name, description, schema)
         async def handler(args):
-            ok, message = check(args)
+            ok, message = self.call(name, args)
             shown = {k: (f"[{len(v)} items]" if isinstance(v, list) else repr(v)) for k, v in args.items() if k != "reasoning"}
             self.secret("tool", f"The manager calls {name}({', '.join(f'{k}={v}' for k, v in shown.items())})"
                         + ("" if ok else f": refused, {message}."),
@@ -293,3 +327,16 @@ class Manager:
             "", "Call the tools in this order: assign_roles, design_map, set_relationships, choose_murderer,",
             "so the town and ties grow out of the backstories and the motive out of all of them.",
         ])
+
+
+def load_calls(path):
+    """The accepted manager calls in a setup file (.json) or a run log (.jsonl), by tool name."""
+    path = Path(path)
+    if path.suffix == ".jsonl":
+        calls = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            e = json.loads(line)
+            if e.get("who") == "manager" and e.get("kind") == "tool" and e.get("accepted"):
+                calls[e["tool"]] = e["args"]      # a later accepted call replaces an earlier one
+        return calls
+    return json.loads(path.read_text(encoding="utf-8"))["calls"]

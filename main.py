@@ -3,6 +3,8 @@
 Run:  uv run main.py                       # graphical window
       uv run main.py --text                # terminal only, type 'help'
       uv run main.py --seed 7 --commands demo_commands.txt
+      uv run main.py --manager             # a Claude game manager sets the town up
+      uv run main.py --setup logs/run-...-setup.json   # reuse that town, no model call
 """
 
 import argparse
@@ -44,11 +46,15 @@ def main():
     ap.add_argument("--no-murder", action="store_true", help="a peaceful town (no murderer)")
     ap.add_argument("--scale", type=int, default=0, help="pixel size in the window: 2 or 3 (default: fit the screen)")
     ap.add_argument("--manager", action="store_true", help="a Claude game manager sets up the mystery")
+    ap.add_argument("--setup", metavar="FILE",
+                    help="replay a manager setup (a -setup.json file or a run log) with no model call")
     ap.add_argument("--agent", action="append", default=[], metavar="NAME_OR_JOB",
                     help="run this resident with a Claude agent mind (e.g. detective); can repeat")
     ap.add_argument("--text", action="store_true", help="run in the terminal instead of a window")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)  # "path:frame", for testing the window
     args = ap.parse_args()
+    if args.manager and args.setup:
+        ap.error("--manager and --setup cannot be used together")
 
     seed = args.seed if args.seed is not None else int(time.time()) % 100000
     log = RunLog(ROOT / "logs")
@@ -63,10 +69,15 @@ def main():
 
     log.listeners.append(echo)
     choices = {}
-    if args.manager:
+    if args.manager or args.setup:
         from millbrook.manager import Manager
         log.clock = "Day 1 06:00"          # the manager works before the first turn
-        choices = Manager(log).setup()
+        manager = Manager(log)
+        choices = manager.replay(args.setup) if args.setup else manager.setup()
+        setup_path = log.path.with_name(log.path.stem + "-setup.json")
+        manager.save(setup_path)
+        print(f"Town {'replayed from ' + args.setup if args.setup else 'set up by the manager'}; "
+              f"reuse it with --setup {setup_path.relative_to(ROOT)}")
     world = World(log, seed, roles=choices.get("assign_roles"), ties=choices.get("set_relationships"),
                   town_map=choices.get("design_map"))
     if not args.no_murder:
