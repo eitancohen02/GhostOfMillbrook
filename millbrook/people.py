@@ -31,6 +31,7 @@ JOBS = [
     ("retired", None, 4, 0, 0),
     ("drifter", None, 4, 0, 0),
 ]
+FLEXIBLE = ("laborer", "retired", "drifter")   # the slots the manager may turn into staff of new places
 
 
 # what a secret plan looks like from outside
@@ -135,7 +136,7 @@ def _jitter(rng, hours):
     return max(0, min(24 * 60 - 1, int(hours * 60) + rng.randint(-20, 20)))
 
 
-def build_routine(job, work, home, rng, patrol=False):
+def build_routine(job, work, home, rng, patrol=False, shift=None):
     j = lambda h: _jitter(rng, h)
     r = [Entry(0, "sleep", home)]
     if job == "retired":
@@ -150,7 +151,7 @@ def build_routine(job, work, home, rng, patrol=False):
               Entry(j(15), "stroll", "street"), Entry(j(18), "evening", "Tavern"),
               Entry(j(23), "sleep", home)]
     else:
-        start, end = next((s, e) for name, _, _, s, e in JOBS if name == job)
+        start, end = shift or next((s, e) for name, _, _, s, e in JOBS if name == job)
         if start >= 6:
             r.append(Entry(j(start - 0.5), "morning", home))
         r.append(Entry(j(start), "patrol" if patrol else "work", "street" if patrol else work))
@@ -166,6 +167,29 @@ def build_routine(job, work, home, rng, patrol=False):
     return r
 
 
+def add_visit(routine, start, end, activity, place):
+    """Fit a visit (minutes start..end) into a routine, then resume what was planned.
+    Returns False, changing nothing, if it would cut into work, a patrol or sleep."""
+    def at(minute):
+        chosen = routine[0]
+        for e in routine:
+            if e.minute <= minute:
+                chosen = e
+        return chosen
+    if end <= start:
+        return False
+    during = [at(start)] + [e for e in routine if start < e.minute < end]
+    if any(e.activity in ("work", "patrol", "sleep") for e in during):
+        return False
+    after = at(end)
+    routine[:] = [e for e in routine if not start <= e.minute < end]
+    routine.append(Entry(start, activity, place))
+    if after.minute != end:
+        routine.append(Entry(end, after.activity, after.place))
+    routine.sort(key=lambda e: e.minute)
+    return True
+
+
 def populate(town, rng, roles=None, ties=None, homes=None):
     """Create the residents. `roles` (from the game manager) fixes each name's job, trait and
     backstory, in its order; without it, names, jobs and traits are dealt from the seed."""
@@ -175,8 +199,10 @@ def populate(town, rng, roles=None, ties=None, homes=None):
     workshops = ["Smithy", "Market", "Bakery"]
     people = []
     patrol_given = False
+    places = {b.place["staff"]: b.place for b in town.buildings.values() if b.place}   # staff title -> place
     if roles:
-        slots = [(r["job"], next(j[1] for j in JOBS if j[0] == r["job"]), r) for r in roles]
+        slots = [(r["job"], places[r["job"]]["name"] if r["job"] in places else
+                  next(j[1] for j in JOBS if j[0] == r["job"]), r) for r in roles]
     else:
         slots = [(job, work, None) for job, work, count, _, _ in JOBS for _ in range(count)]
     for job, work, role in slots:
@@ -195,9 +221,15 @@ def populate(town, rng, roles=None, ties=None, homes=None):
             name=name, job=job, trait=role["trait"] if role else rng.choice(TRAITS), look=look, home=home,
             backstory=role["backstory"] if role else "",
             workplace=work_place,
-            routine=build_routine(job, work_place, home, rng, patrol=patrol),
+            routine=build_routine(job, work_place, home, rng, patrol=patrol,
+                                  shift=(places[job]["opens"], places[job]["closes"]) if job in places else None),
             pos=start,
         ))
+    for place in places.values():   # who visits the new places, and when
+        for v in place["visitors"]:
+            for p in people:
+                if p.job != place["staff"] and (p.job in v["who"] or p.name in v["who"]):
+                    add_visit(p.routine, _jitter(rng, v["from"]), _jitter(rng, v["to"]), v["activity"], place["name"])
     if ties:   # from the game manager
         by = {p.name: p for p in people}
         for t in ties:

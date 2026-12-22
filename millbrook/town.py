@@ -39,9 +39,17 @@ LAMPS = [(5, 7), (16, 7), (27, 7), (38, 7), (5, 15), (16, 15), (27, 15), (38, 15
 PUBLIC = {"Police Station": "work", "Tavern": "public", "Bakery": "work", "Clinic": "work",
           "Smithy": "work", "Town Hall": "work", "Market": "public"}
 MIN_SIZE = {"Police Station": (10, 6), "Tavern": (10, 6), "Bakery": (8, 6), "Clinic": (10, 6),
-            "Smithy": (8, 6), "Town Hall": (9, 6), "Market": (8, 6), "home": (6, 5)}
+            "Smithy": (8, 6), "Town Hall": (9, 6), "Market": (8, 6), "home": (6, 5), "place": (7, 5)}
 MAX_SIZE = (16, 9)
 MAX_HOUSES = 9
+
+# new kinds of places the game manager may add (a church, a school...): how each one looks
+PLACE_STYLES = {"chapel": "pale stone, pews and an altar (a church, shrine, chapel)",
+                "school": "timber, rows of desks and a blackboard (a school, library, meeting room)",
+                "workshop": "brick, workbenches and crates (a mill, carpenter, tailor, printer)",
+                "shop": "plaster, a counter and shelves (an apothecary, a general store, a post office)",
+                "garden": "open ground with flower beds and benches (a park, graveyard, orchard); never walled"}
+MAX_PLACES = 3
 
 
 def layout_size(town_map):
@@ -49,26 +57,29 @@ def layout_size(town_map):
     return tuple(town_map.get("size", (W, H)))
 
 
-def make_layout(buildings):
-    """Turn the manager's buildings ({name, x, y, w, h, door}) into LAYOUT rows."""
+def make_layout(buildings, places=()):
+    """Turn the manager's buildings ({name, x, y, w, h, door}) into LAYOUT rows.
+    `places` are the manager's new kinds of places (see manager.py), which are staffed work places."""
+    open_ = {p["name"] for p in places if not p["walled"]} | {"Market"}
     rows = []
     for b in buildings:
         name = b["name"]
-        kind = PUBLIC.get(name, "home")
+        kind = PUBLIC.get(name) or ("work" if any(p["name"] == name for p in places) else "home")
         rows.append((name, kind, int(b["x"]), int(b["y"]), int(b["w"]), int(b["h"]),
-                     b.get("door", "top"), name != "Market"))
+                     b.get("door", "top"), name not in open_))
     return rows
 
 
-def layout_problems(layout, size=BIG):
+def layout_problems(layout, size=BIG, places=()):
     """Everything wrong with a layout, as short sentences (empty if it is usable)."""
     gw, gh = size
     problems = []
     names = [r[0] for r in layout]
-    for n in PUBLIC:
+    extra = [p["name"] for p in places]
+    for n in [*PUBLIC, *extra]:
         if names.count(n) != 1:
             problems.append(f"there must be exactly one {n} ({names.count(n)} given)")
-    houses = [n for n in names if n not in PUBLIC]
+    houses = [n for n in names if n not in PUBLIC and n not in extra]
     for n in houses:
         if not (n.startswith("House ") and n[6:].isdigit() and 1 <= int(n[6:]) <= MAX_HOUSES):
             problems.append(f"'{n}' is not allowed: houses are named House 1 to House {MAX_HOUSES}")
@@ -78,7 +89,7 @@ def layout_problems(layout, size=BIG):
         problems.append("the town needs at least one house")
     boxes = []
     for name, kind, x, y, w, h, side, walled in layout:
-        mw, mh = MIN_SIZE.get(name, MIN_SIZE["home"])
+        mw, mh = MIN_SIZE.get(name, MIN_SIZE["place" if name in extra else "home"])
         if w < mw or h < mh:
             problems.append(f"{name} is {w}x{h}, smaller than the minimum {mw}x{mh}")
         if w > MAX_SIZE[0] or h > MAX_SIZE[1]:
@@ -94,7 +105,7 @@ def layout_problems(layout, size=BIG):
                 problems.append(f"{a} and {b} overlap or touch; leave at least one street tile between them")
     if problems:
         return problems
-    town = Town(layout, size)
+    town = Town(layout, size, places)
     for b in town.buildings.values():
         if b.walled:
             ox, oy = b.door[0], b.door[1] + (-1 if b.door[1] == b.y else 1)
@@ -121,10 +132,11 @@ class Building:
     walled: bool
     door: tuple = None
     tiles: list = field(default_factory=list)  # interior floor tiles
+    place: dict = None    # for a new kind of place: the manager's description (style, hours, staff...)
 
 
 class Town:
-    def __init__(self, layout=None, size=None):
+    def __init__(self, layout=None, size=None, places=()):
         self.layout = layout or LAYOUT
         self.w, self.h = size or (W, H)
         self.grid = [[STREET] * self.w for _ in range(self.h)]
@@ -147,6 +159,10 @@ class Town:
                 self.grid[dy][dx] = DOOR
                 b.door = (dx, dy)
             self.buildings[name] = b
+        self.codes = dict(CODES)
+        for p in places:
+            self.buildings[p["name"]].place = p
+            self.codes[p["name"]] = self._new_code(p["name"])
         self.street_tiles = [(x, y) for y in range(self.h) for x in range(self.w) if self.grid[y][x] == STREET]
         if self.layout is LAYOUT:
             self.lamps = list(LAMPS)
@@ -173,6 +189,15 @@ class Town:
                     lamps.append(spot)
                     break
         return lamps, paved
+
+    def _new_code(self, name):
+        """A map letter for a new place that no other building uses: its initials first."""
+        used = set(self.codes.values())
+        words = name.upper().split()
+        for c in [w[0] for w in words[::-1]] + [c for c in name.upper()] + [chr(c) for c in range(65, 91)]:
+            if c.isalpha() and c.isascii() and c not in used:
+                return c
+        return "?"
 
     # --- geometry -------------------------------------------------------
     def in_bounds(self, p):
@@ -262,7 +287,7 @@ class Town:
             rows[lamp[1]][lamp[0]] = "*"
         # building initials in the top-left interior tile
         for b in self.buildings.values():
-            code = CODES.get(b.name, b.name[-1])
+            code = self.codes.get(b.name, b.name[-1])
             tx, ty = b.tiles[0]
             rows[ty][tx] = code
         counts = {}
@@ -271,4 +296,5 @@ class Town:
         for (x, y), n in counts.items():
             rows[y][x] = "@" if n == 1 else str(min(n, 9))
         legend = "  @=person (digit = several)  *=lamp  +=door  1-9=houses  P=Police T=Tavern B=Bakery C=Clinic S=Smithy H=Town Hall M=Market"
+        legend += "".join(f" {self.codes[b.name]}={b.name}" for b in self.buildings.values() if b.place)
         return "\n".join("".join(r) for r in rows) + "\n" + legend

@@ -772,7 +772,7 @@ class App:
             s.blit(self.txt(self.f, "Who wears what", DIM), (x0, y))
             y += 24
             col = 0
-            for job in JOB_C:
+            for job in [*JOB_C, *sorted({p.job for p in self.world.people} - set(JOB_C))]:   # new jobs last
                 dummy = SimpleNamespace(name=job, job=job, look="a slim figure in a grey jacket")
                 img = self.portrait(dummy, 3)
                 cx = x0 + col * 124

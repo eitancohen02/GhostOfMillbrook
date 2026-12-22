@@ -2,10 +2,11 @@
 
 import math
 import random
+import re
 from concurrent.futures import ThreadPoolExecutor
 
 from .minds import Question, ScriptedMind, Thought
-from .people import Plan, populate
+from .people import NAMES, Plan, populate
 from .town import DAY_END, DAY_START, Town, layout_size, make_layout
 
 START_MINUTE = 6 * 60
@@ -46,7 +47,9 @@ class World:
         self.log = log
         self.seed = seed
         self.rng = random.Random(seed)
-        self.town = (Town(make_layout(town_map["buildings"]), layout_size(town_map)) if town_map else Town())
+        places = (town_map or {}).get("places", [])     # new kinds of places from the game manager
+        self.town = (Town(make_layout(town_map["buildings"], places), layout_size(town_map), places)
+                     if town_map else Town())
         self.people = populate(self.town, self.rng, roles, ties, town_map and town_map["homes"])
         self.by_name = {p.name.lower(): p for p in self.people}
         self.turn = 0
@@ -452,11 +455,21 @@ class World:
 
     def _mentioned_place(self, text):
         low = text.lower()
-        for name in self.town.buildings:
+        for name, b in self.town.buildings.items():
+            if b.place:     # a new place: its full name, or a word only it has ("church" in "Old Church")
+                if name.lower() in low or any(re.search(rf"\b{re.escape(w)}\b", low) for w in self._place_words(name)):
+                    return name
+                continue
             words = [name.lower(), name.split()[0].lower()]
             if any(w in low for w in words if w not in ("house", "town")):
                 return name
         return None
+
+    def _place_words(self, name):
+        others = {w for n in self.town.buildings if n != name for w in n.lower().split()}
+        common = {"old", "new", "the", "saint", "little", "great", "north", "south", "east", "west",
+                  "upper", "lower", "house", "town", "hall", "home"} | {n.lower() for n in NAMES}
+        return [w for w in re.findall(r"[a-z]+", name.lower()) if len(w) >= 4 and w not in common | others]
 
     def _set_plan(self, p, plan):
         p.plan = plan
