@@ -18,7 +18,7 @@ from millbrook.runlog import RunLog
 from millbrook.world import World
 
 ROOT = Path(__file__).resolve().parent
-ECHO_KINDS = {"message", "think", "person", "error"}
+ECHO_KINDS = {"message", "think", "person", "error", "wake", "tool", "model"}
 
 
 def read_commands(path):
@@ -43,6 +43,8 @@ def main():
     ap.add_argument("--kills", type=int, default=3, help="the murderer wins after this many kills")
     ap.add_argument("--no-murder", action="store_true", help="a peaceful town (no murderer)")
     ap.add_argument("--scale", type=int, default=0, help="pixel size in the window: 2 or 3 (default: fit the screen)")
+    ap.add_argument("--agent", action="append", default=[], metavar="NAME_OR_JOB",
+                    help="run this resident with a Claude agent mind (e.g. detective); can repeat")
     ap.add_argument("--text", action="store_true", help="run in the terminal instead of a window")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)  # "path:frame", for testing the window
     args = ap.parse_args()
@@ -62,6 +64,14 @@ def main():
     world = World(log, seed)
     if not args.no_murder:
         Crime(world, max_kills=args.kills)
+    for who in args.agent:
+        from millbrook.claude_mind import ClaudeMind
+        found = [p for p in world.people if who.lower() in (p.name.lower(), p.job.lower())]
+        if not found:
+            raise SystemExit(f"--agent {who}: no resident with that name or job")
+        found[0].mind = ClaudeMind()
+        log.write("event", "world", f"{found[0].name} the {found[0].job} is played by a Claude agent.",
+                  cause="setup", agent=found[0].name, mind="claude")
     ghost = Ghost(world)
     control = {"paused": False, "speed": args.speed, "running": True}
     schedule = read_commands(args.commands) if args.commands else {}

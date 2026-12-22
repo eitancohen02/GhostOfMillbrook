@@ -1,0 +1,6 @@
+# Phase 1: whispers to the detective (Edda in seed 7), so the agent is woken several times.
+# uv run main.py --text --seed 7 --speed 0 --turns 1800 --agent detective --commands agent_commands.txt
+# turn: command   (turn 0 = Day 1 06:00, one turn = one minute)
+120: whisper Edda the baker is hiding something in the Bakery
+400: whisper Edda you are a fool, nobody will ever respect you
+900: whisper Edda someone will be killed tonight, watch the Tavern

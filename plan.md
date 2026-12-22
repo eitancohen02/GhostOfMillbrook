@@ -149,7 +149,12 @@ JSON Lines log, one file per run, written a line at a time.
 - All of: event, perceive, wake, think, message, tool, model, decide, person, memory,
   error.
 
-### 2.10 Build order in the lab
+### 2.10 Phase 1 (done): the first agent
+- The detective runs on `ClaudeMind` (Haiku, Claude Agent SDK) with one tool, `choose`, which the world
+  checks; invalid options are refused and logged. Each wake-up logs wake (with the inbox), tool, model
+  (time, tokens, estimated cost) and think. About $0.0015 and 3 s per decision.
+
+### 2.11 Build order in the lab
 1. The manager agent at setup, then one main character as an agent with `move`/`talk`.
 2. The plan/interrupt loop with d3, then the queue.
 3. The murderer, evidence, and the police tools.

@@ -9,6 +9,8 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
 ## Run
 - Everything runs in the uv venv: `uv run main.py` (pygame window), `uv run main.py --text`
 - Repeatable demo: `uv run main.py --seed 7 --commands demo_commands.txt`; options `--kills N`, `--no-murder`
+- Agent run (phase 1): `uv run main.py --text --seed 7 --speed 0 --turns 1800 --agent detective --commands agent_commands.txt`;
+  `--agent NAME_OR_JOB` (repeatable) gives a resident a `ClaudeMind`. The world waits while it thinks (no queue yet)
 - Tool checks: `uv run checks/haiku_check.py`, `uv run checks/d3_check.py` (Ollama with `d3:2b`; the machine has 7 GB of RAM)
 - Log viewer: `uv run viewer.py` (index of all runs), `--latest`, or a path; writes HTML to `views/` (git-ignored)
   and opens it in the Windows browser. URL settings like `#who=Clara&secrets=1` preset the filters.
@@ -25,6 +27,7 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
 - `millbrook/minds.py`: every choice is a `Question` to `person.mind` via `world.ask`; `ScriptedMind` holds the
   prelab rules. A lab mind (d3, Claude) answers the same questions; a failed or invalid answer logs an `error`
   and falls back to the script
+- `millbrook/claude_mind.py`: `ClaudeMind`, a Haiku agent with one in-process tool `choose`; logs wake, tool, model, think
 - `millbrook/ghost.py`: the person's commands; `millbrook/gui.py`: the pygame window (F2 reveals secrets, F3 skips ahead to the next notable moment)
 - `millbrook/pixelart.py`: procedural pixel art (no image files), oblique 3/4 view with cut-away buildings;
   drawn at 10 art px per tile and scaled 2× or 3× (`--scale`, or `MILLBROOK_SCALE` for headless tests).
