@@ -96,8 +96,8 @@ class ClaudeMind(Mind):
     def begin(self, me, q, world):
         """On the main thread: read the inbox, log the wake-up, and build the session.
         Returns (work, entries): work() runs in a thread; entries are logged when it is done."""
-        secret = {"secret": True} if q.secret else {}
         inbox = me.read_inbox(world.turn)
+        secret = {"secret": True} if q.secret or world.keeps_secrets(me) or any(i.get("secret") for i in inbox) else {}
         seen = [f"[{i['clock'].split(' ', 2)[-1] or 'earlier'}] {i['text']}" for i in inbox[-INBOX_LINES:]]
         world.log.write("wake", me.name, f"{me.name} is woken to decide: {q.situation}",
                         reason=q.kind, mind=self.source, model=self.model, inbox_items=len(inbox), inbox=seen, **secret)
