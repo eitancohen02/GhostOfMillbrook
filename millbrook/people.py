@@ -70,6 +70,7 @@ class Person:
     pos: tuple
     friends: set = field(default_factory=set)
     backstory: str = ""              # one sentence, known around town (set by the game manager)
+    ties: list = field(default_factory=list)   # (kind, other name, note): rival, debt, owed, old_love
     credibility: float = 1.0
     plan: Plan = None
     current: tuple = None            # (activity, place) being pursued
@@ -165,7 +166,7 @@ def build_routine(job, work, home, rng, patrol=False):
     return r
 
 
-def populate(town, rng, roles=None):
+def populate(town, rng, roles=None, ties=None):
     """Create the residents. `roles` (from the game manager) fixes each name's job, trait and
     backstory, in its order; without it, names, jobs and traits are dealt from the seed."""
     names = NAMES[:]
@@ -197,6 +198,20 @@ def populate(town, rng, roles=None):
             routine=build_routine(job, work_place, home, rng, patrol=patrol),
             pos=start,
         ))
+    if ties:   # from the game manager
+        by = {p.name: p for p in people}
+        for t in ties:
+            a, b, kind, note = by[t["a"]], by[t["b"]], t["kind"], t["note"]
+            if kind == "friend":
+                a.friends.add(b.name)
+                b.friends.add(a.name)
+            elif kind == "debt":
+                a.ties.append(("debt", b.name, note))      # a owes b
+                b.ties.append(("owed", a.name, note))
+            else:
+                a.ties.append((kind, b.name, note))
+                b.ties.append((kind, a.name, note))
+        return people
     # friendships: coworkers and housemates are likelier friends
     for i, a in enumerate(people):
         for b in people[i + 1:]:

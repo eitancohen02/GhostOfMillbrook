@@ -7,6 +7,7 @@ manager does not settle validly is filled in by the random setup, with an `error
 It runs before the world exists, so code checks each call against the manager's own
 earlier choices. Tools, in the order they must be called:
   assign_roles(residents)                           job, trait and backstory for everyone
+  set_relationships(ties)                           friends, rivals, debts, old loves
   choose_murderer(murderer, target, motive, careful)
 If roles are never accepted, the whole setup is random.
 
@@ -23,6 +24,8 @@ from .people import JOBS, NAMES, TRAITS
 
 MODEL = "claude-sonnet-5-6"   # the CLI warns "unrecognized_model" but serves it
 POLICE = ("officer", "detective")
+TIE_KINDS = {"friend": "friends (they chat and share news)", "rival": "rivals",
+             "debt": "a owes b money", "old_love": "former lovers"}
 
 SYSTEM = """You are the hidden game manager of Millbrook, a small town in a murder mystery.
 A person plays a ghost who can only whisper to residents; the police try to catch the killer.
@@ -71,6 +74,36 @@ class Manager:
              "backstory": str(r["backstory"]).strip()} for r, name in zip(rows, names)]
         return True, "Accepted: the roles are set. Now call choose_murderer."
 
+    def _set_relationships(self, args):
+        if "assign_roles" not in self.choices:
+            return False, "call assign_roles first (and have it accepted)"
+        ties = args.get("ties")
+        if not isinstance(ties, list) or not 20 <= len(ties) <= 160:
+            return False, "ties must be a list of 20 to 160 {a, b, kind, note}"
+        names = {n.lower(): n for n in NAMES}
+        clean, seen = [], set()
+        for k, t in enumerate(ties):
+            if not isinstance(t, dict):
+                return False, f"tie {k + 1} must be an object with a, b, kind and note"
+            a, b = names.get(str(t.get("a", "")).strip().lower()), names.get(str(t.get("b", "")).strip().lower())
+            kind = str(t.get("kind", "")).strip().lower()
+            if not a or not b:
+                return False, f"tie {k + 1}: '{t.get('a') if not a else t.get('b')}' is not a resident"
+            if a == b:
+                return False, f"tie {k + 1}: {a} cannot be tied to themself"
+            if kind not in TIE_KINDS:
+                return False, f"tie {k + 1}: kind must be one of {', '.join(TIE_KINDS)}"
+            key = (kind, a, b) if kind == "debt" else (kind, *sorted((a, b)))
+            if key in seen:
+                continue                      # a repeat does no harm; keep the first
+            seen.add(key)
+            clean.append({"a": a, "b": b, "kind": kind, "note": str(t.get("note", "")).strip()[:160]})
+        friendless = sorted(set(NAMES) - {n for t in clean if t["kind"] == "friend" for n in (t["a"], t["b"])})
+        if friendless:
+            return False, f"everyone needs at least one friend to talk to; no friend for: {', '.join(friendless)}"
+        self.choices["set_relationships"] = clean
+        return True, f"Accepted: {len(clean)} ties. Now call choose_murderer."
+
     def _choose_murderer(self, args):
         if "assign_roles" not in self.choices:
             return False, "call assign_roles first (and have it accepted)"
@@ -115,6 +148,16 @@ class Manager:
                                  {"residents": ({"type": "array", "items": resident}, "all 30 residents, once each"),
                                   "reasoning": ("string", "the idea behind this cast, in one or two sentences")},
                                  self._assign_roles),
+                 self._make_tool("set_relationships",
+                                 "Set who is tied to whom: friends, rivals, debts and old loves.",
+                                 {"ties": ({"type": "array", "items": {"type": "object", "properties": {
+                                     "a": {"type": "string"}, "b": {"type": "string"},
+                                     "kind": {"type": "string", "enum": list(TIE_KINDS)},
+                                     "note": {"type": "string", "description": "a few words, e.g. 'since school'"}},
+                                     "required": ["a", "b", "kind", "note"]}},
+                                     "20 to 160 ties; for debt, a owes b; everyone needs at least one friend"),
+                                  "reasoning": ("string", "the shape of the town's ties, in one sentence")},
+                                 self._set_relationships),
                  self._make_tool("choose_murderer",
                                  "Pick the murderer, their first target, the motive and how careful they are.",
                                  {"murderer": ("string", "a civilian resident's name"),
@@ -138,7 +181,7 @@ class Manager:
         self.secret("model", f"The game manager ({self.model}) finished in {result.duration_ms / 1000:.1f}s"
                     + (f", about ${result.total_cost_usd:.4f}" if result.total_cost_usd else "") + ".",
                     model=self.model, question="setup", **usage_details(result), said=said.strip() or None)
-        for name in ("assign_roles", "choose_murderer"):
+        for name in ("assign_roles", "set_relationships", "choose_murderer"):
             if name not in self.choices:
                 self.log.write("error", "manager", f"The game manager never made a valid {name} call; "
                                      "the random setup fills the gap.", fallback="random", tool=name)
@@ -177,5 +220,6 @@ class Manager:
             "Backstories are known around town; they give residents history with each other.",
             "Police (officer, detective) investigate and cannot be the murderer or the first target.",
             "Weapons lie in the Bakery and Tavern (knives) and the Smithy (a hammer); the police carry guns.",
-            "", "First call assign_roles, then choose_murderer, so the motive can grow out of the backstories.",
+            "", "Call the tools in this order: assign_roles, set_relationships, choose_murderer,",
+            "so the ties grow out of the backstories and the motive out of both.",
         ])

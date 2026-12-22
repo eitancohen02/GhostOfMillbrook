@@ -41,12 +41,12 @@ def blurred(observer, other, d, dark=False):
 
 
 class World:
-    def __init__(self, log, seed, roles=None):
+    def __init__(self, log, seed, roles=None, ties=None):
         self.log = log
         self.seed = seed
         self.rng = random.Random(seed)
         self.town = Town()
-        self.people = populate(self.town, self.rng, roles)
+        self.people = populate(self.town, self.rng, roles, ties)
         self.by_name = {p.name.lower(): p for p in self.people}
         self.turn = 0
         self.last_chat = {}
@@ -66,6 +66,7 @@ class World:
                            f"{p.name}, a {p.trait} {p.job}, lives in {p.home} and {where}.",
                            cause="setup", person=p.name, job=p.job, trait=p.trait, look=p.look,
                            **({"backstory": p.backstory} if p.backstory else {}),
+                           **({"ties": [list(t) for t in p.ties]} if p.ties else {}),
                            home=p.home, workplace=p.workplace, friends=sorted(p.friends),
                            routine=[(f"{e.minute // 60:02d}:{e.minute % 60:02d}", e.activity, e.place) for e in p.routine])
 

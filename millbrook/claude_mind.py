@@ -59,6 +59,17 @@ def usage_details(result):
                 estimated_cost_usd=result.total_cost_usd, is_error=result.is_error)
 
 
+TIE_WORDS = {"rival": "{o} is your rival", "debt": "you owe {o} money", "owed": "{o} owes you money",
+             "old_love": "{o} is your old love"}
+
+
+def ties_text(me):
+    parts = [TIE_WORDS[k].format(o=other) + (f" ({note})" if note else "") for k, other, note in me.ties]
+    if me.friends:
+        parts.insert(0, "friends: " + ", ".join(sorted(me.friends)))
+    return ("\nYour ties: " + "; ".join(parts) + ".") if parts else ""
+
+
 class ClaudeMind(Mind):
     source = "claude"
 
@@ -99,7 +110,7 @@ class ClaudeMind(Mind):
         options = ClaudeAgentOptions(
             model=self.model, system_prompt=SYSTEM.format(
                 name=me.name, job=me.job, trait=me.trait, home=me.home, look=me.look,
-                story=f"\nYour story: {me.backstory}" if me.backstory else "",
+                story=(f"\nYour story: {me.backstory}" if me.backstory else "") + ties_text(me),
                 work=f" and work at the {me.workplace}" if me.workplace else ""),
             mcp_servers={"millbrook": server}, allowed_tools=["mcp__millbrook__choose"],
             tools=[], setting_sources=[], max_turns=3)

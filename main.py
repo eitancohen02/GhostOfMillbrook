@@ -67,7 +67,7 @@ def main():
         from millbrook.manager import Manager
         log.clock = "Day 1 06:00"          # the manager works before the first turn
         choices = Manager(log).setup()
-    world = World(log, seed, roles=choices.get("assign_roles"))
+    world = World(log, seed, roles=choices.get("assign_roles"), ties=choices.get("set_relationships"))
     if not args.no_murder:
         Crime(world, max_kills=args.kills, setup=choices.get("choose_murderer"))
     for who in args.agent:

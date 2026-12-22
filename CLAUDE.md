@@ -28,7 +28,7 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
 - `millbrook/minds.py`: every choice is a `Question` to `person.mind` via `world.ask`; `ScriptedMind` holds the
   prelab rules. A lab mind (d3, Claude) answers the same questions; a failed or invalid answer logs an `error`
   and falls back to the script
-- `millbrook/manager.py`: the game manager; runs before the world exists; tools checked by code (`assign_roles`, then `choose_murderer`), random setup on failure
+- `millbrook/manager.py`: the game manager; runs before the world exists; tools checked by code (`assign_roles`, `set_relationships`, `choose_murderer`), random setup on failure
 - `millbrook/claude_mind.py`: `ClaudeMind`, a Haiku agent with one in-process tool `choose`; logs wake, tool, model, think
 - `millbrook/ghost.py`: the person's commands; `millbrook/gui.py`: the pygame window (F2 reveals secrets, F3 skips ahead to the next notable moment)
 - `millbrook/pixelart.py`: procedural pixel art (no image files), oblique 3/4 view with cut-away buildings;
