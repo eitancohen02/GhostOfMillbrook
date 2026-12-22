@@ -2,9 +2,11 @@
 
 Each time the world asks this resident a Question, the agent is woken with who they are,
 where they are, what they perceived since they last thought (their inbox) and the
-question. It answers through one tool, `choose`, which the world checks: an option that
-does not exist is refused, and the agent may try again. Code still decides what is true;
-the agent only picks among the options the world offers.
+question. It answers through `choose`, which the world checks: an option that does not
+exist is refused, and the agent may try again. Some questions (an ended plan, a new part
+of the day) also offer `move`: go to a place and stay a while, which the world checks
+(the place exists, can be reached, the agent is not held in a cell) and turns into a Plan.
+Code still decides what is true; the agent only decides what the character tries.
 
 Logged per wake-up: `wake` (why, and the inbox), `tool` (each choose call, accepted or
 refused), `model` (time, tokens, estimated cost) and, through world.ask, `think`.
@@ -17,6 +19,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ResultMessag
                               create_sdk_mcp_server, query, tool)
 
 from .minds import Answer, Mind
+from .world import STAY_MINUTES, check_move
 
 MODEL = "claude-haiku-5-5"
 TIMEOUT_S = 90
@@ -25,9 +28,14 @@ INBOX_LINES = 15        # the most recent perceptions that go into the prompt
 SYSTEM = """You are {name}, the {job} of Millbrook, a small town. You are {trait}.
 You live in {home}{work}. You look like {look}.{story}
 You only know what you have perceived yourself. Stay in character.
-Whenever you are asked what to do, decide by calling the `choose` tool exactly once with
-one of the option keys you are given. Keep `thought` to one short sentence in the third
+Whenever you are asked what to do, decide by calling exactly one deciding tool, once:
+`choose` with one of the option keys you are given, or `move` when it is offered. If a
+tool refuses, read why and try again. Keep `thought` to one short sentence in the third
 person, starting with your name (it is shown to others watching the town)."""
+
+THOUGHT = {"thought": {"type": "string", "description": "one short sentence, third person, starting with your name"},
+           "feeling": {"type": "string", "description": "one word"},
+           "reasoning": {"type": "string", "description": "why, in a few words"}}
 
 
 def run_agent(prompt, options, timeout=TIMEOUT_S):
@@ -77,6 +85,7 @@ class ClaudeMind(Mind):
         self.model = model
 
     slow = True             # thinks in the background; the town keeps going
+    acts = True             # uses action tools (move), and is woken to plan its day
 
     def begin(self, me, q, world):
         """On the main thread: read the inbox, log the wake-up, and build the session.
@@ -86,36 +95,61 @@ class ClaudeMind(Mind):
         seen = [f"[{i['clock'].split(' ', 2)[-1] or 'earlier'}] {i['text']}" for i in inbox[-INBOX_LINES:]]
         world.log.write("wake", me.name, f"{me.name} is woken to decide: {q.situation}",
                         reason=q.kind, mind=self.source, model=self.model, inbox_items=len(inbox), inbox=seen, **secret)
-        prompt = self._prompt(me, q, world, seen)
+        ctx = world.action_context(me) if q.tools else None   # snapshot for the tools' checks
+        prompt = self._prompt(me, q, world, seen, ctx)
         system = SYSTEM.format(name=me.name, job=me.job, trait=me.trait, home=me.home, look=me.look,
                                story=(f"\nYour story: {me.backstory}" if me.backstory else "") + ties_text(me),
                                work=f" and work at the {me.workplace}" if me.workplace else "")
-        entries, picked = [], {}
+        entries, picked, action = [], {}, {}
+
+        def answer(name, args, ok, why, shown):
+            entries.append(("tool", me.name, f"{me.name} calls {name}('{shown}')" + ("" if ok else f": refused, {why}."),
+                            dict(tool=name, args=args, accepted=ok, refusal=why, question=q.kind, **secret)))
+            if not ok:
+                return {"content": [{"type": "text", "text": f"Refused: {why}. Try again."}], "is_error": True}
+            return {"content": [{"type": "text", "text": "Done."}]}
 
         @tool("choose", "Decide what you do now: pick one option key and explain briefly.",
               {"type": "object",
-               "properties": {
-                   "option": {"type": "string", "enum": list(q.options), "description": "one of the option keys"},
-                   "thought": {"type": "string", "description": "one short sentence, third person, starting with your name"},
-                   "feeling": {"type": "string", "description": "one word"},
-                   "reasoning": {"type": "string", "description": "why, in a few words"}},
+               "properties": {"option": {"type": "string", "enum": list(q.options), "description": "one of the option keys"},
+                              **THOUGHT},
                "required": ["option", "thought", "feeling", "reasoning"]})
         async def choose(args):
             option = str(args.get("option", ""))
             ok = option in q.options and not picked
-            why = None if ok else ("already chose" if picked else f"'{option}' is not one of {sorted(q.options)}")
-            entries.append(("tool", me.name, f"{me.name} calls choose('{option}')" + ("" if ok else f": refused, {why}."),
-                            dict(tool="choose", args=args, accepted=ok, refusal=why, question=q.kind, **secret)))
-            if not ok:
-                return {"content": [{"type": "text", "text": f"Refused: {why}. Choose again."}], "is_error": True}
-            picked.update(args)
-            return {"content": [{"type": "text", "text": "Done."}]}
+            why = None if ok else ("you already decided" if picked else f"'{option}' is not one of {sorted(q.options)}")
+            if ok:
+                picked.update(args)
+            return answer("choose", args, ok, why, option)
+
+        @tool("move", "Instead of an option: go to a place and stay there a while (this ends your turn to decide).",
+              {"type": "object",
+               "properties": {
+                   "place": {"type": "string", "description": "a building (e.g. 'Tavern', 'House 3'), "
+                             "'street near <building>', 'street' to wander, or 'home'"},
+                   "minutes": {"type": "integer", "description": f"how long to stay once there, "
+                               f"{STAY_MINUTES[0]}-{STAY_MINUTES[1]}"},
+                   "activity": {"type": "string", "description": "what you do there, one to three words"},
+                   "reason": {"type": "string", "description": "your goal, a few words (others may see it)"},
+                   **THOUGHT},
+               "required": ["place", "minutes", "activity", "reason", "thought", "feeling", "reasoning"]})
+        async def move(args):
+            ok, why, act = check_move(ctx, args)   # reads only the snapshot: safe in this thread
+            if ok and picked:
+                ok, why = False, "you already decided"
+            if ok:
+                picked.update(args, option="move")
+                action.update(act)
+            return answer("move", args, ok, why, args.get("place", ""))
+
+        tools = [choose] + [t for t in (move,) if t.name in q.tools]
 
         def work():   # in a worker thread: no world or log access here
             options = ClaudeAgentOptions(
                 model=self.model, system_prompt=system,
-                mcp_servers={"millbrook": create_sdk_mcp_server("millbrook", tools=[choose])},
-                allowed_tools=["mcp__millbrook__choose"], tools=[], setting_sources=[], max_turns=3)
+                mcp_servers={"millbrook": create_sdk_mcp_server("millbrook", tools=tools)},
+                allowed_tools=[f"mcp__millbrook__{t.name}" for t in tools], tools=[], setting_sources=[],
+                max_turns=5 if q.tools else 3)
             result, said = run_agent(prompt, options)
             entries.append(("model", me.name, f"{me.name}'s mind ({self.model}) answered in {result.duration_ms / 1000:.1f}s"
                             + (f", about ${result.total_cost_usd:.4f}" if result.total_cost_usd else "") + ".",
@@ -124,16 +158,20 @@ class ClaudeMind(Mind):
             if not picked:
                 raise RuntimeError("the agent never made a valid choice")
             return Answer(picked["option"], picked.get("thought", ""), picked.get("feeling", ""),
-                          picked.get("reasoning", ""))
+                          picked.get("reasoning", ""), action=dict(action) or None)
         return work, entries
 
-    def _prompt(self, me, q, world, seen):
+    def _prompt(self, me, q, world, seen, ctx=None):
         place = world.town.place_name(me.pos)
         lines = [f"It is {world.clock_text()}. You are in {place}."]
         if seen:
             lines += ["", "Since you last stopped to think, you perceived:", *[f"- {s}" for s in seen]]
         if q.kind == "arrest":
             lines += ["", "The clues the police have so far:", *[f"- {c}" for c in q.facts.get("clues", [])]]
-        lines += ["", q.situation, "", "Your options:", *[f"- {k}: {v}" for k, v in q.options.items()],
-                  "", "Call the choose tool now."]
+        lines += ["", q.situation, "", "Your options:", *[f"- {k}: {v}" for k, v in q.options.items()]]
+        if "move" in q.tools:
+            places = [n for n, ok in ctx["places"].values() if ok and not n.startswith("street")]
+            lines += [f"- or call `move` to go somewhere else and stay a while. Places in Millbrook: "
+                      f"{', '.join(places)} (your home is {me.home}); or 'street near <place>', or 'street' to wander."]
+        lines += ["", "Decide now: call " + ("`choose` or `move`." if "move" in q.tools else "the choose tool.")]
         return "\n".join(lines)

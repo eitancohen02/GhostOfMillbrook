@@ -25,6 +25,7 @@ QUESTION_KINDS = {
     "weapon": "(murderer) get a weapon: take:<n>, wait",
     "hunt": "(murderer) tonight's victim: hunt:<name>, stay_home",
     "arrest": "(investigator) the clues so far: arrest:<name>, wait",
+    "plan": "(agents) my plan ended or my day moves on: routine, or the move tool",
 }
 
 
@@ -35,6 +36,7 @@ class Question:
     options: dict          # option key -> what it means
     facts: dict = field(default_factory=dict)
     secret: bool = False   # the murderer's own thoughts stay hidden from the person
+    tools: tuple = ()      # action tools a mind that can act may use instead of an option ("move")
 
 
 @dataclass
@@ -43,6 +45,7 @@ class Answer:
     thought: str = ""      # one sentence for the log; empty means nothing worth logging
     feeling: str = ""
     reasoning: str = ""
+    action: dict = None    # a checked tool call that replaces the option (choice is then the tool's name)
 
 
 @dataclass
@@ -60,6 +63,7 @@ class Thought:
 class Mind:
     source = "mind"        # shown in the log's `think` entries
     slow = False           # slow minds think in the background: begin() instead of decide()
+    acts = False           # minds that act through tools (move, ...) are also woken to plan their day
 
     def decide(self, me, q, world):
         raise NotImplementedError
@@ -153,6 +157,9 @@ class ScriptedMind(Mind):
         name = choice.split(":", 1)[1]
         return Answer(choice, f"{me.name} slips out into the night, looking for {name}.", "tense",
                       f"{name} is the one tonight")
+
+    def _plan(self, me, q, world):
+        return Answer("routine")
 
     def _arrest(self, me, q, world):
         scores = q.facts["scores"]
