@@ -17,7 +17,7 @@ import pygame  # noqa: E402
 
 from . import pixelart as px  # noqa: E402
 from .pixelart import FOOT_Y, SPRITE_H, SPRITE_W, STRIP_UP, T  # noqa: E402
-from .town import H, W  # noqa: E402
+from .town import H, W  # noqa: E402,F401  (today's size, for choose_scale)
 
 try:
     from bidi import get_display  # noqa: E402
@@ -102,7 +102,8 @@ def darkness(minute):
     return 1.0
 
 
-def choose_scale(requested=0):
+def choose_scale(requested=0, size=(W, H)):
+    """The largest pixel size (2 or 3) at which the whole window fits the screen."""
     if requested:
         return requested
     env = os.environ.get("MILLBROOK_SCALE")
@@ -110,16 +111,19 @@ def choose_scale(requested=0):
         return int(env)
     pygame.display.init()
     info = pygame.display.Info()
-    return 3 if info.current_w >= 1720 and info.current_h >= 1000 else 2
+    gw, gh = size
+    fits = lambda s: gw * T * s + 400 <= info.current_w and gh * T * s + 290 <= info.current_h
+    return 3 if fits(3) else 2
 
 
 class App:
     def __init__(self, world, ghost, control, schedule, scale=0):
         pygame.init()
         pygame.display.set_caption("Ghost of Millbrook")
-        self.S = S = choose_scale(scale)
+        self.GW, self.GH = world.town.w, world.town.h
+        self.S = S = choose_scale(scale, (self.GW, self.GH))
         self.TILE = T * S
-        self.MAP_W, self.MAP_H = W * self.TILE, H * self.TILE
+        self.MAP_W, self.MAP_H = self.GW * self.TILE, self.GH * self.TILE
         self.HUD_H = 40
         self.FEED_H = 200 if S >= 3 else 190
         self.INPUT_H = 40
@@ -134,8 +138,8 @@ class App:
 
         self.world, self.ghost, self.control, self.schedule = world, ghost, control, schedule
         self.art = px.TownArt(world.town)
-        self.canvas = pygame.Surface((W * T, H * T))
-        self.fx = pygame.Surface((W * T, H * T), pygame.SRCALPHA)   # overlays drawn after darkness
+        self.canvas = pygame.Surface((self.GW * T, self.GH * T))
+        self.fx = pygame.Surface((self.GW * T, self.GH * T), pygame.SRCALPHA)   # overlays drawn after darkness
         self.sprites = {}
         self.facing = {}
         self.dark_cache = {}
@@ -196,8 +200,8 @@ class App:
             target = self.world.by_name.get(e["to"].lower())
             if target:
                 ax, ay = self.art_pos(target)
-                side = -1 if ax > W * T / 2 else 1        # come in from the side with more room
-                start = (min(max(ax + side * 6 * T, 4), W * T - 4), max(ay - 5 * T, 4))
+                side = -1 if ax > self.GW * T / 2 else 1   # come in from the side with more room
+                start = (min(max(ax + side * 6 * T, 4), self.GW * T - 4), max(ay - 5 * T, 4))
                 self.wisps.append((now, target.name, start))
         cause = str(e.get("cause", ""))
         show = kind in ("message", "think", "person", "error") or (
@@ -209,8 +213,8 @@ class App:
         """Work out once how far the sound carries to each tile: distance, plus a cost per wall."""
         town, (sx, sy), loud = self.world.town, e["pos"], e["loudness"]
         reach, r = {}, int(loud) + 1
-        for y in range(max(0, sy - r), min(H, sy + r + 1)):
-            for x in range(max(0, sx - r), min(W, sx + r + 1)):
+        for y in range(max(0, sy - r), min(self.GH, sy + r + 1)):
+            for x in range(max(0, sx - r), min(self.GW, sx + r + 1)):
                 d = math.dist((sx, sy), (x, y))
                 if d > loud:
                     continue
@@ -487,11 +491,11 @@ class App:
             seen = {o.name: label for _, label, o in self.world.visible_to(self.selected)}
         for p in self.world.living():
             ax, ay = self.art_pos(p)
-            rows.setdefault(min(H - 1, max(0, int(ay // T))), []).append((ay, ax, p))
+            rows.setdefault(min(self.GH - 1, max(0, int(ay // T))), []).append((ay, ax, p))
         crime = self.world.crime
         now = pygame.time.get_ticks()
         frac = self.frac()
-        for row in range(H):
+        for row in range(self.GH):
             c.blit(self.art.rows[row], (0, row * T - STRIP_UP))
             for ay, ax, p in sorted(rows.get(row, []), key=lambda t: t[0]):
                 facing, moving = self.update_facing(p)
@@ -553,7 +557,7 @@ class App:
         overlay = self.dark_cache.get(key)
         if overlay is None:
             alpha = int(MAX_DARK * level / 16)
-            overlay = pygame.Surface((W * T, H * T), pygame.SRCALPHA)
+            overlay = pygame.Surface((self.GW * T, self.GH * T), pygame.SRCALPHA)
             overlay.fill((10, 12, 40, alpha))
             hole = px.radial(34, alpha)
             for lx, ly in self.world.town.lamps:

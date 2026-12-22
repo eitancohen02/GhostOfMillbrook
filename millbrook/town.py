@@ -4,7 +4,8 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 
-W, H = 44, 24
+W, H = 44, 24                          # today's map (seed runs and the demo use it)
+BIG = (60, 32)                         # the game manager's maps: room for districts and open space
 STREET, WALL, FLOOR, DOOR = " ", "#", ".", "+"
 
 DAY_START, DAY_END = 6 * 60, 19 * 60   # daylight 06:00-19:00
@@ -43,6 +44,11 @@ MAX_SIZE = (16, 9)
 MAX_HOUSES = 9
 
 
+def layout_size(town_map):
+    """Grid size of a manager map (older saved setups without one used today's size)."""
+    return tuple(town_map.get("size", (W, H)))
+
+
 def make_layout(buildings):
     """Turn the manager's buildings ({name, x, y, w, h, door}) into LAYOUT rows."""
     rows = []
@@ -54,8 +60,9 @@ def make_layout(buildings):
     return rows
 
 
-def layout_problems(layout):
+def layout_problems(layout, size=BIG):
     """Everything wrong with a layout, as short sentences (empty if it is usable)."""
+    gw, gh = size
     problems = []
     names = [r[0] for r in layout]
     for n in PUBLIC:
@@ -76,8 +83,8 @@ def layout_problems(layout):
             problems.append(f"{name} is {w}x{h}, smaller than the minimum {mw}x{mh}")
         if w > MAX_SIZE[0] or h > MAX_SIZE[1]:
             problems.append(f"{name} is {w}x{h}, larger than the maximum {MAX_SIZE[0]}x{MAX_SIZE[1]}")
-        if x < 1 or y < 1 or x + w > W - 1 or y + h > H - 1:
-            problems.append(f"{name} at x={x}, y={y}, {w}x{h} must stay inside x 1..{W - 2}, y 1..{H - 2}")
+        if x < 1 or y < 1 or x + w > gw - 1 or y + h > gh - 1:
+            problems.append(f"{name} at x={x}, y={y}, {w}x{h} must stay inside x 1..{gw - 2}, y 1..{gh - 2}")
         if side not in ("top", "bottom"):
             problems.append(f"{name}'s door must be on the top or bottom side")
         boxes.append((name, x, y, w, h))
@@ -87,7 +94,7 @@ def layout_problems(layout):
                 problems.append(f"{a} and {b} overlap or touch; leave at least one street tile between them")
     if problems:
         return problems
-    town = Town(layout)
+    town = Town(layout, size)
     for b in town.buildings.values():
         if b.walled:
             ox, oy = b.door[0], b.door[1] + (-1 if b.door[1] == b.y else 1)
@@ -117,9 +124,10 @@ class Building:
 
 
 class Town:
-    def __init__(self, layout=None):
+    def __init__(self, layout=None, size=None):
         self.layout = layout or LAYOUT
-        self.grid = [[STREET] * W for _ in range(H)]
+        self.w, self.h = size or (W, H)
+        self.grid = [[STREET] * self.w for _ in range(self.h)]
         self.buildings = {}
         self.inside = {}  # (x, y) -> Building, for interior tiles
         for name, kind, x, y, w, h, side, walled in self.layout:
@@ -139,7 +147,7 @@ class Town:
                 self.grid[dy][dx] = DOOR
                 b.door = (dx, dy)
             self.buildings[name] = b
-        self.street_tiles = [(x, y) for y in range(H) for x in range(W) if self.grid[y][x] == STREET]
+        self.street_tiles = [(x, y) for y in range(self.h) for x in range(self.w) if self.grid[y][x] == STREET]
         if self.layout is LAYOUT:
             self.lamps = list(LAMPS)
             self.paved = {(x, y) for x, y in self.street_tiles if 6 <= y <= 7 or 14 <= y <= 15}
@@ -167,9 +175,8 @@ class Town:
         return lamps, paved
 
     # --- geometry -------------------------------------------------------
-    @staticmethod
-    def in_bounds(p):
-        return 0 <= p[0] < W and 0 <= p[1] < H
+    def in_bounds(self, p):
+        return 0 <= p[0] < self.w and 0 <= p[1] < self.h
 
     def walkable(self, p):
         return self.in_bounds(p) and self.grid[p[1]][p[0]] != WALL

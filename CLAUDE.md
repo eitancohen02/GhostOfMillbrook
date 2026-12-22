@@ -21,7 +21,8 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
 
 ## Code map
 - `millbrook/runlog.py`: JSONL log, one file per run in `logs/`; every entry has time, turn, clock, kind, who, text
-- `millbrook/town.py`: grid, buildings, BFS paths, line of sight, light; `Town(layout)` (default `LAYOUT`), `layout_problems`, per-town `lamps` and `paved`
+- `millbrook/town.py`: grid, buildings, BFS paths, line of sight, light; `Town(layout, size)` (default `LAYOUT` on 44x24;
+  manager maps are `BIG` = 60x32), `layout_problems`, per-town `w`, `h`, `lamps` and `paved`. Don't assume a fixed grid size
 - `millbrook/people.py`: residents, routines, `Plan` (overrides the routine; `tile`, `action`, `secret`)
   and `inbox`: what each one perceived since `read_inbox()` (filled from the log by `World._to_inboxes`)
 - `millbrook/world.py`: turn loop, perception (sight blur, sound and walls), chatter and rumors, ghost whispers

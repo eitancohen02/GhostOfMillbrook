@@ -22,7 +22,7 @@ from collections import Counter
 
 from .claude_mind import run_agent, usage_details
 from .people import JOBS, NAMES, TRAITS
-from .town import H, MAX_HOUSES, MAX_SIZE, MIN_SIZE, PUBLIC, W, Town, layout_problems, make_layout
+from .town import BIG, MAX_HOUSES, MAX_SIZE, MIN_SIZE, PUBLIC, Town, layout_problems, make_layout
 
 MODEL = "claude-sonnet-5-6"   # the CLI warns "unrecognized_model" but serves it
 POLICE = ("officer", "detective")
@@ -86,7 +86,7 @@ class Manager:
             layout = make_layout(rows)
         except (KeyError, TypeError, ValueError) as e:
             return False, f"each building needs name, x, y, w, h (whole numbers) and door ({e})"
-        problems = layout_problems(layout)
+        problems = layout_problems(layout, BIG)
         homes = {}
         names = {n.lower(): n for n in NAMES}
         for b in rows:
@@ -110,11 +110,11 @@ class Manager:
             problems.append(f"nobody gave a home to: {', '.join(homeless)}")
         if problems:
             picture = "" if any("overlap" in p or "inside" in p or "exactly one" in p for p in problems) else \
-                "\nThe map as given:\n" + Town(layout).render([])
+                "\nThe map as given:\n" + Town(layout, BIG).render([])
             return False, "; ".join(problems[:12]) + picture
-        self.choices["design_map"] = {"buildings": [
+        self.choices["design_map"] = {"size": list(BIG), "buildings": [
             {k: b.get(k) for k in ("name", "x", "y", "w", "h", "door")} for b in rows], "homes": homes}
-        return True, "Accepted: this is the town. Here it is:\n" + Town(layout).render([]) + \
+        return True, "Accepted: this is the town. Here it is:\n" + Town(layout, BIG).render([]) + \
             "\nNow call set_relationships."
 
     def _set_relationships(self, args):
@@ -276,9 +276,11 @@ class Manager:
             "Backstories are known around town; they give residents history with each other.",
             "Police (officer, detective) investigate and cannot be the murderer or the first target.",
             "Weapons lie in the Bakery and Tavern (knives) and the Smithy (a hammer); the police carry guns.",
-            "", f"The map is a grid of {W}x{H} tiles (x 0..{W - 1} left to right, y 0..{H - 1} top to bottom).",
+            "", f"The map is a grid of {BIG[0]}x{BIG[1]} tiles (x 0..{BIG[0] - 1} left to right, "
+            f"y 0..{BIG[1] - 1} top to bottom). There is room to spare: use it for streets, open ground",
+            "and separate neighbourhoods, so that not everyone lives within earshot of everyone else.",
             "Buildings are rectangles including their walls; code draws walls, streets and lamps.",
-            f"Keep buildings inside x 1..{W - 2} and y 1..{H - 2}, with at least one street tile between them,",
+            f"Keep buildings inside x 1..{BIG[0] - 2} and y 1..{BIG[1] - 2}, with at least one street tile between them,",
             "and each door (in the middle of its top or bottom wall) must open onto a street.",
             "Minimum sizes (w x h): " + ", ".join(f"{n} {a}x{b}" for n, (a, b) in MIN_SIZE.items() if n != "home")
             + f", houses {MIN_SIZE['home'][0]}x{MIN_SIZE['home'][1]}; maximum {MAX_SIZE[0]}x{MAX_SIZE[1]}.",

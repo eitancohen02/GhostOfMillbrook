@@ -15,7 +15,7 @@ import random
 
 import pygame
 
-from .town import DOOR, FLOOR, STREET, WALL, H, W
+from .town import DOOR, FLOOR, STREET, WALL
 
 T = 10            # art pixels per tile
 WALL_H = 10       # tall walls (north and side)
@@ -82,6 +82,7 @@ class TownArt:
 
     def __init__(self, town):
         self.town = town
+        W, H = self.W, self.H = town.w, town.h
         self.ground = pygame.Surface((W * T, H * T))
         self.rows = [pygame.Surface((W * T, T + STRIP_UP), pygame.SRCALPHA) for _ in range(H)]
         self.lamps = [(lx * T + 5, ly * T + FOOT_Y - 13) for lx, ly in town.lamps]   # lantern centres
@@ -97,7 +98,7 @@ class TownArt:
     # --- helpers -----------------------------------------------------------------
     def rfill(self, row, color, rect):
         """Fill a rect given in absolute art coords into a row strip."""
-        if 0 <= row < H:
+        if 0 <= row < self.H:
             x, y, w, h = rect
             self.rows[row].fill(color, (x, y - (row * T - STRIP_UP), w, h))
 
@@ -107,6 +108,7 @@ class TownArt:
     # --- ground ------------------------------------------------------------------
     def _paint_ground(self):
         town, g = self.town, self.ground
+        W, H = self.W, self.H
         built = {(x, y) for y in range(H) for x in range(W) if town.grid[y][x] != STREET}
         for y in range(H):
             for x in range(W):

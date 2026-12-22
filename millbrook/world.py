@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .minds import Question, ScriptedMind, Thought
 from .people import Plan, populate
-from .town import DAY_END, DAY_START, Town, make_layout
+from .town import DAY_END, DAY_START, Town, layout_size, make_layout
 
 START_MINUTE = 6 * 60
 
@@ -46,7 +46,7 @@ class World:
         self.log = log
         self.seed = seed
         self.rng = random.Random(seed)
-        self.town = Town(make_layout(town_map["buildings"]) if town_map else None)
+        self.town = (Town(make_layout(town_map["buildings"]), layout_size(town_map)) if town_map else Town())
         self.people = populate(self.town, self.rng, roles, ties, town_map and town_map["homes"])
         self.by_name = {p.name.lower(): p for p in self.people}
         self.turn = 0
