@@ -3,6 +3,7 @@
 import math
 import random
 import re
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 from .minds import Question, ScriptedMind, Thought
@@ -16,6 +17,15 @@ TALK_RANGE = 5.0          # how far ordinary speech carries
 CLEAR_RANGE = 2.5         # within this (after walls) the words are clear
 WALL_DAMPING = 2.0        # each wall between costs this much range
 CHAT_COOLDOWN = 180       # turns before the same pair chats again
+
+# agents (minds that act through tools)
+PLAN_WAKE_GAP = 30        # turns between two plan wake-ups of the same agent
+PLAN_WAKES_PER_DAY = 8    # at most this many plan wake-ups per agent per game day
+STAY_MINUTES = (10, 240)  # how long a `move` may ask to stay
+MOVE_PATIENCE = 120       # a move not reached within this many turns is given up
+TALK_TO_RANGE = 4.0       # how close someone must be (and no wall between) to be talked to
+TALKS_PER_WAKE = 2        # `talk` calls allowed in one wake-up
+LINE_MAX = 240            # characters of one spoken line
 
 SMALL_TALK = [
     "Busy day at the {work}.",
@@ -42,6 +52,73 @@ def blurred(observer, other, d, dark=False):
     return "someone"
 
 
+def normalize_place(raw, home=None):
+    """An agent's place name in a canonical lower-case form: 'bakery', 'street near bakery', 'street'."""
+    key = " ".join(str(raw).lower().replace("_", " ").split()).strip(" .'\"")
+    for prefix in ("go to ", "the "):
+        key = key.removeprefix(prefix)
+    for prefix in ("the street near ", "street near ", "the street outside ", "street outside ",
+                   "outside ", "near ", "by "):
+        if key.startswith(prefix):
+            key = "street near " + key.removeprefix(prefix).removeprefix("the ")
+            break
+    if key in ("streets", "the streets", "street", "wander", "wander the streets"):
+        key = "street"
+    if home and key in ("home", "my home", "my house", "street near home", "street near my home"):
+        key = key.replace("my home", home.lower()).replace("my house", home.lower()).replace("home", home.lower())
+    return key
+
+
+def check_move(ctx, args):
+    """Check a `move` call against a snapshot from World.action_context (safe in a worker thread).
+    Returns (ok, refusal, action)."""
+    raw = str(args.get("place", "")).strip()
+    if ctx["arrested"]:
+        return False, "you are held in a cell at the Police Station and cannot leave", None
+    key = normalize_place(raw, ctx["home"])
+    if key not in ctx["places"]:
+        names = ", ".join(n for n, ok in ctx["places"].values() if ok and not n.startswith("street"))
+        return False, (f"there is no place called '{raw}' in Millbrook; places are: {names}; "
+                       f"or 'street near <place>', or 'street' to wander"), None
+    name, reachable = ctx["places"][key]
+    if not reachable:
+        return False, f"there is no way to get to {name} from here", None
+    try:
+        minutes = int(args.get("minutes", 60))
+    except (TypeError, ValueError):
+        minutes = 60
+    minutes = max(STAY_MINUTES[0], min(STAY_MINUTES[1], minutes))
+    activity = " ".join(str(args.get("activity", "")).split()[:3]).lower() or ("stroll" if name == "street" else "visit")
+    return True, None, {"tool": "move", "place": name, "minutes": minutes, "activity": activity,
+                        "reason": str(args.get("reason", "")).strip()[:120] or f"go to {name}"}
+
+
+def _label_key(label):
+    key = " ".join(str(label).lower().split()).strip(" .'\"")
+    for prefix in ("the ", "a ", "an "):
+        key = key.removeprefix(prefix)
+    return key
+
+
+def check_talk(ctx, args, said):
+    """Check a `talk` call against the snapshot (safe in a worker thread). `said` counts the
+    lines already said in this wake-up. Returns (ok, refusal, talk). Words are only words:
+    the line changes nothing but what others hear and may choose to believe."""
+    to, line = str(args.get("to", "")).strip(), " ".join(str(args.get("line", "")).split())[:LINE_MAX]
+    near = ", ".join(label + (" (asleep)" if not awake else "") for label, _, awake in ctx["nearby"].values()) or "nobody"
+    if said >= TALKS_PER_WAKE:
+        return False, f"you have already said {TALKS_PER_WAKE} things; decide what you do now", None
+    if not line:
+        return False, "say something: the line is empty", None
+    who = ctx["nearby"].get(_label_key(to))
+    if not who:
+        return False, f"nobody you can call '{to}' is near enough to talk to; near you: {near}", None
+    label, name, awake = who
+    if not awake:
+        return False, f"{label} is asleep", None
+    return True, None, {"to": name, "label": label, "line": line, "news": bool(args.get("news", False))}
+
+
 class World:
     def __init__(self, log, seed, roles=None, ties=None, town_map=None):
         self.log = log
@@ -61,6 +138,7 @@ class World:
         self.pool = ThreadPoolExecutor(max_workers=self.MAX_THINKING, thread_name_prefix="mind")
         self.thinking = {}          # name -> Thought, for agents thinking right now
         self.waiting_questions = {} # name -> [(question, then)] asked while they were busy
+        self.plan_wakes = {}        # name -> (turn, day, count) of an agent's plan wake-ups
         log.listeners.append(self._to_inboxes)
         for p in self.people:
             p.mind = ScriptedMind()
@@ -132,12 +210,14 @@ class World:
 
     # --- movement -----------------------------------------------------------
     def _update_goal(self, p):
+        ended = None
         if p.plan and self.turn >= p.plan.until_turn:
             self.log.write("event", p.name, (f"{p.name} is done with '{p.plan.reason}' and returns to the daily routine." if p.plan.done
                             else f"{p.name} gives up on '{p.plan.reason}' and returns to the daily routine."),
                            cause="plan expired", plan=p.plan.reason, secret=p.plan.secret)
-            p.plan = None
+            ended, p.plan = p.plan, None
         goal = p.goal(self.minute_of_day)
+        moved_on = goal != p.current and p.current is not None and not p.plan
         if goal != p.current:
             p.current = goal
             p.asleep = False
@@ -149,6 +229,8 @@ class World:
             self.log.write("event", p.name, f"{p.name} heads to {where} ({activity}).",
                            cause=cause, activity=activity, place=place, target=p.target,
                            secret=bool(p.plan and p.plan.secret))
+        if p.mind.acts and (ended or moved_on):
+            self._wake_to_plan(p, ended, goal)
 
     def _pick_tile(self, place):
         if place == "street":
@@ -185,6 +267,9 @@ class World:
                                f"{officer.name} writes it down but suspects {p.name} slept badly.",
                                source="script", reasoning="Voices are not evidence.", feeling="doubtful",
                                about=p.name, credibility=round(p.credibility, 2))
+        elif plan.action == "visit":           # an agent's move: the stay starts on arrival
+            plan.done = True
+            plan.until_turn = self.turn + plan.payload
         elif plan.action in self.arrival_hooks:
             self.arrival_hooks[plan.action](p, plan)
         elif plan.action == "investigate":
@@ -294,14 +379,18 @@ class World:
             line = "Good day."
         self.say(speaker, [listener], line)
 
-    def _weigh_rumor(self, listener, speaker):
-        if listener.rumor == speaker.rumor:
+    def _weigh_rumor(self, listener, speaker, rumor=None):
+        """Ask the listener whether to believe what the speaker told them: the speaker's rumor,
+        or (from an agent's `talk`) the line itself."""
+        from_voice = rumor is None and speaker.rumor_from == "voice"
+        rumor = speaker.rumor if rumor is None else rumor
+        if listener.rumor == rumor:
             return
-        q = Question("rumor", f"{speaker.name} tells me: '{speaker.rumor}'",
+        q = Question("rumor", f"{speaker.name} tells me: '{rumor}'",
                      {"believe": "believe it and pass it on", "doubt": "don't believe it"},
                      {"speaker": speaker.name, "credibility": round(speaker.credibility, 2),
-                      "from_voice": speaker.rumor_from == "voice", "rumor": speaker.rumor})
-        rumor, source = speaker.rumor, speaker.name
+                      "from_voice": from_voice, "rumor": rumor}, tools=("talk",))
+        source = speaker.name
 
         def then(a):
             if a.choice == "believe":
@@ -364,7 +453,7 @@ class World:
 
     @staticmethod
     def _check(a, q):
-        if a.choice not in q.options:
+        if a.choice not in q.options and not (a.action and a.choice in q.tools):
             raise ValueError(f"chose '{a.choice}', which is not one of {sorted(q.options)}")
 
     def _fallback(self, p, q, then, mind, e):
@@ -377,7 +466,13 @@ class World:
         if a.thought:
             self.log.write("think", p.name, a.thought, source=mind.source, reasoning=a.reasoning,
                            feeling=a.feeling, question=q.kind, choice=a.choice,
+                           **({"action": a.action} if a.action else {}),
                            **({"secret": True} if q.secret else {}))
+        for talk in a.talks:
+            self.agent_talk(p, talk, q.secret)
+        if a.choice == "move" and a.action:
+            self.agent_move(p, a.action, q.secret)
+            return a
         if then:
             then(a)
         return a
@@ -413,6 +508,147 @@ class World:
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)
 
+    # --- agents: when they plan, and what their tools may do ------------------------
+    def _wake_to_plan(self, p, ended, goal):
+        """An agent's plan ended, or its routine moves on: let it choose what to do next.
+
+        Code filters out moments with nothing to decide: going to bed, being held, already
+        thinking, a routine step with nothing new perceived since the last thought, and
+        anything beyond PLAN_WAKES_PER_DAY or sooner than PLAN_WAKE_GAP after the last one."""
+        activity, place = goal
+        if activity == "sleep" or p.asleep or p.arrested or not p.alive or p.name in self.thinking:
+            return
+        if not ended and not p.inbox:
+            return
+        if not self._may_wake(p):
+            return
+        where = "the streets" if place == "street" else place
+        habit = f"By habit you would now {activity} ({where})."
+        if ended:
+            situation = f"You are {'done with' if ended.done else 'giving up on'} '{ended.reason}'. {habit}"
+        else:
+            situation = f"Your day moves on. {habit}"
+        q = Question("plan", situation + " What do you do next?",
+                     {"routine": f"follow your routine: {activity} ({where})"},
+                     {"activity": activity, "place": place},
+                     secret=bool(self.crime and p is self.crime.murderer), tools=("move", "talk"))
+        self.ask(p, q)
+
+    def _reachable(self, start):
+        """Every tile someone at start can walk to (the same steps as Town.path)."""
+        town, seen = self.town, {tuple(start)}
+        queue = deque(seen)
+        while queue:
+            x, y = queue.popleft()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    nxt = (x + dx, y + dy)
+                    if nxt in seen or not town.walkable(nxt):
+                        continue
+                    if dx and dy and not (town.walkable((x + dx, y)) and town.walkable((x, y + dy))):
+                        continue
+                    seen.add(nxt)
+                    queue.append(nxt)
+        return seen
+
+    def _street_near(self, b, reach):
+        """The reachable street tile closest to a building's door (or its middle, for the Market)."""
+        spot = b.door or (b.x + b.w // 2, b.y + b.h // 2)
+        tiles = [t for t in self.town.street_tiles if math.dist(t, spot) <= 4 and t in reach]
+        return min(tiles, key=lambda t: (math.dist(t, spot), t)) if tiles else None
+
+    def action_context(self, p):
+        """What an agent's tools may check against, taken on the main thread (the tools run in
+        a worker thread while the agent stands still). The world checks again when applying."""
+        reach = self._reachable(p.pos)
+        places = {}
+        for name, b in self.town.buildings.items():
+            places[name.lower()] = (name, any(t in reach for t in b.tiles))
+            places[f"street near {name}".lower()] = (f"street near {name}", self._street_near(b, reach) is not None)
+        places["street"] = ("street", any(t in reach for t in self.town.street_tiles))
+        nearby = {}                # what the agent can call them -> (label, name, awake)
+        for d, label, other in self.visible_to(p):
+            if self._in_talk_range(p, other):
+                nearby.setdefault(_label_key(label), (label, other.name, not other.asleep))
+        return {"places": places, "arrested": p.arrested, "home": p.home, "here": self.town.place_name(p.pos),
+                "nearby": nearby}
+
+    def _in_talk_range(self, a, b, slack=0.0):
+        return math.dist(a.pos, b.pos) <= TALK_TO_RANGE + slack and not self.town.walls_between(a.pos, b.pos)
+
+    def agent_talk(self, p, talk, secret=False):
+        """Apply an accepted `talk`: check again (the listener may have walked off or fallen
+        asleep), then speak through say(), so overhearing and walls apply as for anyone."""
+        listener = self.by_name[talk["to"].lower()]
+        why = None
+        if not p.alive:
+            return
+        if not listener.alive:
+            why = f"{talk['label']} is dead"
+        elif listener.asleep:
+            why = f"{talk['label']} fell asleep"
+        elif not self._in_talk_range(p, listener, slack=1.0):
+            why = f"{talk['label']} walked out of earshot while you were thinking"
+        if why:
+            self.log.write("tool", p.name, f"{p.name} calls talk('{talk['label']}'): refused, {why}.",
+                           tool="talk", args=talk, accepted=False, refusal=why, applied=True,
+                           **({"secret": True} if secret else {}))
+            return
+        self.say(p, [listener], talk["line"])
+        self._deliver(p.name, {"turn": self.turn, "clock": self.clock_text()}, "said",
+                      f"You tell {talk['label']}: \"{talk['line']}\"")
+        if listener.mind.acts:
+            self._wake_spoken_to(listener, p, talk["line"])
+        elif talk["news"]:
+            self._weigh_rumor(listener, p, rumor=talk["line"])
+
+    def _wake_spoken_to(self, p, speaker, line):
+        """An agent who is spoken to by another agent may answer (within the wake-up budget);
+        otherwise the words wait in its inbox for its next thought."""
+        if p.asleep or p.arrested or not self._may_wake(p):
+            return
+        activity, place = p.goal(self.minute_of_day)
+        where = "the streets" if place == "street" else place
+        q = Question("spoken_to", f"{self.label_for(p, speaker)} just said to you: \"{line}\" What do you do?",
+                     {"carry_on": f"carry on with what you were doing: {activity} ({where})"},
+                     {"speaker": speaker.name, "line": line},
+                     secret=bool(self.crime and p is self.crime.murderer), tools=("move", "talk"))
+        self.ask(p, q)
+
+    def _may_wake(self, p):
+        """The wake-up budget for plans and conversation: one per PLAN_WAKE_GAP turns, and at
+        most PLAN_WAKES_PER_DAY per game day. Records the wake-up when it is allowed."""
+        last, day, count = self.plan_wakes.get(p.name, (-10 ** 9, self.day, 0))
+        if day != self.day:
+            count = 0
+        if self.turn - last < PLAN_WAKE_GAP or count >= PLAN_WAKES_PER_DAY:
+            return False
+        self.plan_wakes[p.name] = (self.turn, self.day, count + 1)
+        return True
+
+    def agent_move(self, p, action, secret=False):
+        """Apply an accepted `move`, checking again: things may have changed while the agent thought."""
+        name, why, tile = action["place"], None, None
+        if not p.alive:
+            return
+        if p.arrested:
+            why = "you are held in a cell at the Police Station and cannot leave"
+        elif name.startswith("street near "):
+            tile = self._street_near(self.town.buildings[name.removeprefix("street near ")], self._reachable(p.pos))
+            why = None if tile else f"there is no way to get to {name} from here"
+        if why:
+            self.log.write("tool", p.name, f"{p.name} calls move('{name}'): refused, {why}.",
+                           tool="move", args=action, accepted=False, refusal=why, applied=True,
+                           **({"secret": True} if secret else {}))
+            return
+        if name == "street":
+            plan = Plan(action["activity"], "street", self.turn + action["minutes"], action["reason"],
+                        done=True, secret=secret)   # wandering has no arrival: it is done when the time is up
+        else:
+            plan = Plan(action["activity"], name, self.turn + MOVE_PATIENCE + action["minutes"], action["reason"],
+                        action="visit", payload=action["minutes"], tile=tile, secret=secret)
+        self._set_plan(p, plan)
+
     # --- the ghost ------------------------------------------------------------
     def whisper(self, target, text):
         self.log.write("person", "ghost", f"The ghost whispers to {target.name}: \"{text}\"",
@@ -436,7 +672,8 @@ class World:
             options["report"] = "go and tell the police"
         if place:
             options["investigate"] = f"go and see what is at the {place}"
-        q = Question("whisper", f"A voice from nowhere whispers to me: '{text}'", options, {"text": text, "place": place})
+        q = Question("whisper", f"A voice from nowhere whispers to me: '{text}'", options, {"text": text, "place": place},
+                     tools=("talk",))
         self.ask(target, q, lambda a: self._on_whisper(target, a.choice, text, place))
 
     def _on_whisper(self, target, choice, text, place):
