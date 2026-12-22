@@ -241,11 +241,43 @@ class Manager:
                 continue                      # a repeat does no harm; keep the first
             seen.add(key)
             clean.append({"a": a, "b": b, "kind": kind, "note": str(t.get("note", "")).strip()[:160]})
-        friendless = sorted(set(NAMES) - {n for t in clean if t["kind"] == "friend" for n in (t["a"], t["b"])})
-        if friendless:
-            return False, f"everyone needs at least one friend to talk to; no friend for: {', '.join(friendless)}"
+        added, alone = self._add_friends(clean)
+        if alone:
+            return False, (f"everyone needs at least one friend to talk to; no friend, housemate or coworker "
+                           f"for: {', '.join(alone)}")
         self.choices["set_relationships"] = clean
-        return True, f"Accepted: {len(clean)} ties. Now call choose_murderer."
+        text = ", ".join(f"{t['a']} and {t['b']} ({t['note']})" for t in added)
+        if added:
+            self.secret("event", f"Code adds a friend for everyone the manager left without one: {text}.",
+                        cause="setup", added=added)
+        return True, f"Accepted: {len(clean)} ties" + (
+            f" (code added these friends for people who had none: {text})" if added else "") + \
+            ". Now call choose_murderer."
+
+    def _add_friends(self, ties):
+        """Give each friendless resident one friend: a housemate if the map is set, else a coworker.
+        Adds the ties in place; returns (added ties, names left with nobody)."""
+        homes = self.choices.get("design_map", {}).get("homes", {})
+        roles = {r["name"]: r for r in self.choices["assign_roles"]}
+        staff = {p["staff"]: p["name"] for p in self.choices.get("places", [])}
+        work = {j[0]: j[1] for j in JOBS if j[1] and j[1] != "*"}
+        place = lambda n: staff.get(roles[n]["job"]) or work.get(roles[n]["job"]) or roles[n]["job"]
+        added, alone = [], []
+        for n in NAMES:
+            if any(t["kind"] == "friend" and n in (t["a"], t["b"]) for t in ties):
+                continue
+            mates = [m for m in sorted(NAMES) if m != n and homes.get(m) and homes.get(m) == homes.get(n)]
+            note = "they share a house"
+            if not mates:
+                mates = [m for m in sorted(NAMES) if m != n and place(m) == place(n)]
+                note = "they work together"
+            if not mates:
+                alone.append(n)
+                continue
+            tie = {"a": n, "b": mates[0], "kind": "friend", "note": note}
+            ties.append(tie)
+            added.append(tie)
+        return added, alone
 
     def _choose_murderer(self, args):
         if "assign_roles" not in self.choices:
@@ -328,7 +360,7 @@ class Manager:
                                      "kind": {"type": "string", "enum": list(TIE_KINDS)},
                                      "note": {"type": "string", "description": "a few words, e.g. 'since school'"}},
                                      "required": ["a", "b", "kind", "note"]}},
-                                     "20 to 160 ties; for debt, a owes b; everyone needs at least one friend"),
+                                     "20 to 160 ties; for debt, a owes b; everyone needs at least one friend (code adds one if not)"),
                                   "reasoning": ("string", "the shape of the town's ties, in one sentence")}),
                  self._make_tool("choose_murderer",
                                  "Pick the murderer, their first target, the motive and how careful they are.",
@@ -342,7 +374,7 @@ class Manager:
             model=self.model, system_prompt=SYSTEM,
             mcp_servers={"manager": create_sdk_mcp_server("manager", tools=tools)},
             allowed_tools=[f"mcp__manager__{t.name}" for t in tools],
-            tools=[], setting_sources=[], max_turns=14)
+            tools=[], setting_sources=[], max_turns=14, effort="low")
         try:
             result, said = run_agent(prompt, options, timeout=180)
         except Exception as e:
