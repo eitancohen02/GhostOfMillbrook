@@ -45,7 +45,8 @@ def main():
     ap.add_argument("--scale", type=int, default=0, help="pixel size in the window: 2 or 3 (default: fit the screen)")
     ap.add_argument("--manager", action="store_true", help="a Claude game manager sets up the mystery")
     ap.add_argument("--agent", action="append", default=[], metavar="NAME_OR_JOB",
-                    help="run this resident with a Claude agent mind (e.g. detective); can repeat")
+                    help="run this resident with a Claude agent mind: a name, or a job (e.g. detective); "
+                         "repeat for several agents")
     ap.add_argument("--text", action="store_true", help="run in the terminal instead of a window")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)  # "path:frame", for testing the window
     args = ap.parse_args()
@@ -73,12 +74,19 @@ def main():
         Crime(world, max_kills=args.kills, setup=choices.get("choose_murderer"))
     for who in args.agent:
         from millbrook.claude_mind import ClaudeMind
-        found = [p for p in world.people if who.lower() in (p.name.lower(), p.job.lower())]
-        if not found:
-            raise SystemExit(f"--agent {who}: no resident with that name or job")
-        found[0].mind = ClaudeMind()
-        log.write("event", "world", f"{found[0].name} the {found[0].job} is played by a Claude agent.",
-                  cause="setup", agent=found[0].name, mind="claude")
+        # a name picks that resident; a job picks the first of that job not yet played by an agent
+        # (so '--agent officer --agent officer' gives both officers)
+        p = world.by_name.get(who.lower()) or next(
+            (p for p in world.people if p.job.lower() == who.lower() and not p.mind.acts), None)
+        if not p:
+            taken = any(p.job.lower() == who.lower() for p in world.people)
+            raise SystemExit(f"--agent {who}: " + ("every resident with that job is already an agent" if taken
+                                                     else "no resident with that name or job"))
+        if p.mind.acts:
+            continue                       # named twice
+        p.mind = ClaudeMind()
+        log.write("event", "world", f"{p.name} the {p.job} is played by a Claude agent.",
+                  cause="setup", agent=p.name, mind="claude")
     ghost = Ghost(world)
     control = {"paused": False, "speed": args.speed, "running": True}
     schedule = read_commands(args.commands) if args.commands else {}
