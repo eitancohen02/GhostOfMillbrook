@@ -8,6 +8,8 @@ effect and judges whether it works, so a mind can only choose, never cheat.
 ScriptedMind holds the prelab rules (by personality trait). In the lab, a D3Mind or a
 ClaudeMind answers the same questions, and a character switches mind with one line:
     person.mind = ClaudeMind(...)
+A D3Mind (d3_mind.py) settles what it can by code or with d3 and hands the rest to a
+ClaudeMind: its work() returns a HandOff, and the world starts the Claude mind next.
 The question kinds and their options are listed in QUESTION_KINDS below.
 """
 
@@ -62,10 +64,22 @@ class Thought:
     turn: int              # when it started
 
 
+@dataclass
+class HandOff:
+    """What a slow mind's work() returns to pass the same Question on to another mind."""
+    mind: object
+    why: str = ""
+
+
 class Mind:
     source = "mind"        # shown in the log's `think` entries
     slow = False           # slow minds think in the background: begin() instead of decide()
     acts = False           # minds that act through tools (move, ...) are also woken to plan their day
+
+    def first(self, me, q, world):
+        """For slow minds, on the main thread before begin(): an Answer settled by code at once,
+        another mind to ask instead, or None to think as usual."""
+        return None
 
     def decide(self, me, q, world):
         raise NotImplementedError
