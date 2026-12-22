@@ -62,13 +62,14 @@ def main():
             print(f"[{entry['clock']}] {entry['text']}", flush=True)
 
     log.listeners.append(echo)
-    world = World(log, seed)
+    choices = {}
+    if args.manager:
+        from millbrook.manager import Manager
+        log.clock = "Day 1 06:00"          # the manager works before the first turn
+        choices = Manager(log).setup()
+    world = World(log, seed, roles=choices.get("assign_roles"))
     if not args.no_murder:
-        setup = None
-        if args.manager:
-            from millbrook.manager import Manager
-            setup = Manager(world).setup().get("choose_murderer")
-        Crime(world, max_kills=args.kills, setup=setup)
+        Crime(world, max_kills=args.kills, setup=choices.get("choose_murderer"))
     for who in args.agent:
         from millbrook.claude_mind import ClaudeMind
         found = [p for p in world.people if who.lower() in (p.name.lower(), p.job.lower())]

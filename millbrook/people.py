@@ -69,6 +69,7 @@ class Person:
     routine: list
     pos: tuple
     friends: set = field(default_factory=set)
+    backstory: str = ""              # one sentence, known around town (set by the game manager)
     credibility: float = 1.0
     plan: Plan = None
     current: tuple = None            # (activity, place) being pursued
@@ -164,32 +165,38 @@ def build_routine(job, work, home, rng, patrol=False):
     return r
 
 
-def populate(town, rng):
+def populate(town, rng, roles=None):
+    """Create the residents. `roles` (from the game manager) fixes each name's job, trait and
+    backstory, in its order; without it, names, jobs and traits are dealt from the seed."""
     names = NAMES[:]
     rng.shuffle(names)
     homes = [b.name for b in town.buildings.values() if b.kind == "home"]
     workshops = ["Smithy", "Market", "Bakery"]
     people = []
     patrol_given = False
-    for job, work, count, _, _ in JOBS:
-        for _ in range(count):
-            name = names.pop()
-            home = homes[len(people) % len(homes)]
-            if work == "*":
-                work_place = rng.choice(workshops)
-            else:
-                work_place = work or ""
-            # looks are not unique on purpose: two people may fit a witness's description
-            look = f"a {rng.choice(HEIGHTS)} figure in a {rng.choice(COLORS)} {rng.choice(GARMENTS)}"
-            patrol = job == "officer" and not patrol_given
-            patrol_given = patrol_given or patrol
-            start = rng.choice(town.buildings[home].tiles)
-            people.append(Person(
-                name=name, job=job, trait=rng.choice(TRAITS), look=look, home=home,
-                workplace=work_place,
-                routine=build_routine(job, work_place, home, rng, patrol=patrol),
-                pos=start,
-            ))
+    if roles:
+        slots = [(r["job"], next(j[1] for j in JOBS if j[0] == r["job"]), r) for r in roles]
+    else:
+        slots = [(job, work, None) for job, work, count, _, _ in JOBS for _ in range(count)]
+    for job, work, role in slots:
+        name = role["name"] if role else names.pop()
+        home = homes[len(people) % len(homes)]
+        if work == "*":
+            work_place = rng.choice(workshops)
+        else:
+            work_place = work or ""
+        # looks are not unique on purpose: two people may fit a witness's description
+        look = f"a {rng.choice(HEIGHTS)} figure in a {rng.choice(COLORS)} {rng.choice(GARMENTS)}"
+        patrol = job == "officer" and not patrol_given
+        patrol_given = patrol_given or patrol
+        start = rng.choice(town.buildings[home].tiles)
+        people.append(Person(
+            name=name, job=job, trait=role["trait"] if role else rng.choice(TRAITS), look=look, home=home,
+            backstory=role["backstory"] if role else "",
+            workplace=work_place,
+            routine=build_routine(job, work_place, home, rng, patrol=patrol),
+            pos=start,
+        ))
     # friendships: coworkers and housemates are likelier friends
     for i, a in enumerate(people):
         for b in people[i + 1:]:

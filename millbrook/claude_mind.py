@@ -23,7 +23,7 @@ TIMEOUT_S = 90
 INBOX_LINES = 15        # the most recent perceptions that go into the prompt
 
 SYSTEM = """You are {name}, the {job} of Millbrook, a small town. You are {trait}.
-You live in {home}{work}. You look like {look}.
+You live in {home}{work}. You look like {look}.{story}
 You only know what you have perceived yourself. Stay in character.
 Whenever you are asked what to do, decide by calling the `choose` tool exactly once with
 one of the option keys you are given. Keep `thought` to one short sentence in the third
@@ -99,6 +99,7 @@ class ClaudeMind(Mind):
         options = ClaudeAgentOptions(
             model=self.model, system_prompt=SYSTEM.format(
                 name=me.name, job=me.job, trait=me.trait, home=me.home, look=me.look,
+                story=f"\nYour story: {me.backstory}" if me.backstory else "",
                 work=f" and work at the {me.workplace}" if me.workplace else ""),
             mcp_servers={"millbrook": server}, allowed_tools=["mcp__millbrook__choose"],
             tools=[], setting_sources=[], max_turns=3)
