@@ -154,7 +154,18 @@ JSON Lines log, one file per run, written a line at a time.
   checks; invalid options are refused and logged. Each wake-up logs wake (with the inbox), tool, model
   (time, tokens, estimated cost) and think. About $0.0015 and 3 s per decision.
 
-### 2.11 Build order in the lab
+### 2.11 Progress in the lab (2026-12-22)
+- Done on master: the manager (roles, map on a 60x32 grid, ties, murderer), agents thinking in the
+  background (at most 3 at once; the town waits only for a thought older than 15 minutes).
+- Decided by the user: the manager may create new kinds of places; the detective and the killer always
+  use Claude, other main characters ask d3 first and Claude when d3 is unsure; about 15 agents in the end.
+- Round 1, in parallel (one subagent, worktree and branch each): `phase2-manager` (--setup replay, new
+  kinds of places), `phase2-view` (calm "now" view, open an agent's details), `phase2-actions` (`move`,
+  `talk`, a second agent).
+- Round 2, from the merged result: d3 first for decisions, the murderer as an agent with police tools,
+  memory with a nightly diary. Then longer plans, the cast growing to 15, promotion and demotion, the storm.
+
+### 2.12 Build order in the lab
 1. The manager agent at setup, then one main character as an agent with `move`/`talk`.
 2. The plan/interrupt loop with d3, then the queue.
 3. The murderer, evidence, and the police tools.
