@@ -159,6 +159,10 @@ JSON Lines log, one file per run, written a line at a time.
   background (at most 3 at once; the town waits only for a thought older than 15 minutes).
 - Decided by the user: the manager may create new kinds of places; the detective and the killer always
   use Claude, other main characters ask d3 first and Claude when d3 is unsure; about 15 agents in the end.
+- Merged from round 1: the calm view and agent panel; `--setup` replay; new kinds of places (at most 3,
+  staff from the laborer/retired/drifter slots, daily visits of 1-4 hours); the manager at low effort,
+  with code adding a housemate or coworker for anyone left without a friend.
+- Decided: a $3 spending cap per run (then agents fall back to scripted rules); `--manager` stays opt-in.
 - Round 1, in parallel (one subagent, worktree and branch each): `phase2-manager` (--setup replay, new
   kinds of places), `phase2-view` (calm "now" view, open an agent's details), `phase2-actions` (`move`,
   `talk`, a second agent).
