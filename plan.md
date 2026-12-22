@@ -162,6 +162,10 @@ JSON Lines log, one file per run, written a line at a time.
 - Merged from round 1: the calm view and agent panel; `--setup` replay; new kinds of places (at most 3,
   staff from the laborer/retired/drifter slots, daily visits of 1-4 hours); the manager at low effort,
   with code adding a housemate or coworker for anyone left without a friend.
+- Merged from round 1: agent tools `move` and `talk` (checked twice: in the worker, then by the world), a
+  `plan` question when a plan ends or the routine moves on, `spoken_to` when someone talks to an agent, a wake
+  budget (1 per 30 turns, 8 per day), several `--agent`s. Seed 7 with the detective and Ilse: about 9 calls
+  for Edda and 4 for Ilse in 28 hours, $0.02; agent Ilse reported the first body instead of fleeing.
 - Decided: a $3 spending cap per run (then agents fall back to scripted rules); `--manager` stays opt-in.
 - Round 1, in parallel (one subagent, worktree and branch each): `phase2-manager` (--setup replay, new
   kinds of places), `phase2-view` (calm "now" view, open an agent's details), `phase2-actions` (`move`,

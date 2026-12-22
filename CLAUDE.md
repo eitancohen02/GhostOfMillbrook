@@ -10,7 +10,7 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
 - Everything runs in the uv venv: `uv run main.py` (pygame window), `uv run main.py --text`
 - Repeatable demo: `uv run main.py --seed 7 --commands demo_commands.txt`; options `--kills N`, `--no-murder`
 - Agent run (phase 1): `uv run main.py --text --seed 7 --speed 0 --turns 1800 --agent detective --commands agent_commands.txt`;
-  `--agent NAME_OR_JOB` (repeatable) gives a resident a `ClaudeMind`. Agents think in background threads (at most 3);
+  `--agent NAME_OR_JOB` (repeatable; a job picks the next resident with it) gives a resident a `ClaudeMind`. Agents think in background threads (at most 3);
   the town goes on, and waits only for a thought older than 15 minutes (`World.ask(p, q, then)`, `_collect_thoughts`)
 - `--manager`: a Claude game manager (Sonnet, low effort, ~45 s, ~$0.15) sets up the mystery before turn 1; all its
   entries are secret. Each setup is saved as `logs/run-...-setup.json`; `--setup FILE` (that file or a run log) replays
@@ -36,7 +36,11 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
   prelab rules. A lab mind (d3, Claude) answers the same questions; a failed or invalid answer logs an `error`
   and falls back to the script
 - `millbrook/manager.py`: the game manager (`save`, `replay`, `load_calls` for setups); runs before the world exists; tools checked by code (`assign_roles`, `design_map`, `set_relationships`, `choose_murderer`), random setup on failure
-- `millbrook/claude_mind.py`: `ClaudeMind`, a Haiku agent with one in-process tool `choose`; logs wake, tool, model, think
+- `millbrook/claude_mind.py`: `ClaudeMind`, a Haiku agent with in-process tools `choose`, and `move`/`talk` when the
+  Question lists them (`q.tools`; Answer has `action` and `talks`); logs wake, tool, model, think. Tools check a
+  snapshot from `World.action_context` in the worker thread; the world checks again when applying
+  (`agent_move`, talk). Agents wake to plan when a plan ends or the routine moves on with something new perceived,
+  at most once per 30 turns and 8 times a day (`_may_wake`); `spoken_to` wakes an agent someone talks to
 - `millbrook/ghost.py`: the person's commands; `millbrook/gui.py`: the pygame window (F2 reveals secrets, F3 skips ahead to the next notable moment,
   F4 swaps the calm "now" view for the full feed); clicking an agent shows its last wake (inbox, thought, prompt, cost)
 - `millbrook/pixelart.py`: procedural pixel art (no image files), oblique 3/4 view with cut-away buildings;
