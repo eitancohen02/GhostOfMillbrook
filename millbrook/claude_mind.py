@@ -30,6 +30,35 @@ one of the option keys you are given. Keep `thought` to one short sentence in th
 person, starting with your name (it is shown to others watching the town)."""
 
 
+def run_agent(prompt, options, timeout=TIMEOUT_S):
+    """Run one agent session to the end; return (ResultMessage, the text it said)."""
+    async def go():
+        result, said = None, ""
+
+        async def stream():   # in-process tools need streaming input
+            yield {"type": "user", "message": {"role": "user", "content": prompt}}
+
+        async for m in query(prompt=stream(), options=options):
+            if isinstance(m, AssistantMessage):
+                said += "".join(b.text for b in m.content if isinstance(b, TextBlock))
+            elif isinstance(m, ResultMessage):
+                result = m
+        if result is None:
+            raise RuntimeError("no result from the agent")
+        return result, said
+    return asyncio.run(asyncio.wait_for(go(), timeout))
+
+
+def usage_details(result):
+    """The `model` log fields for a finished session."""
+    usage = result.usage or {}
+    return dict(duration_ms=result.duration_ms, duration_api_ms=result.duration_api_ms, turns=result.num_turns,
+                input_tokens=usage.get("input_tokens"), output_tokens=usage.get("output_tokens"),
+                cache_read_tokens=usage.get("cache_read_input_tokens"),
+                cache_write_tokens=usage.get("cache_creation_input_tokens"),
+                estimated_cost_usd=result.total_cost_usd, is_error=result.is_error)
+
+
 class ClaudeMind(Mind):
     source = "claude"
 
@@ -73,35 +102,14 @@ class ClaudeMind(Mind):
                 work=f" and work at the {me.workplace}" if me.workplace else ""),
             mcp_servers={"millbrook": server}, allowed_tools=["mcp__millbrook__choose"],
             tools=[], setting_sources=[], max_turns=3)
-        result, said = asyncio.run(asyncio.wait_for(self._run(prompt, options), TIMEOUT_S))
-        usage = result.usage or {}
+        result, said = run_agent(prompt, options)
         log.write("model", me.name, f"{me.name}'s mind ({self.model}) answered in {result.duration_ms / 1000:.1f}s"
                   + (f", about ${result.total_cost_usd:.4f}" if result.total_cost_usd else "") + ".",
-                  model=self.model, question=q.kind, duration_ms=result.duration_ms,
-                  duration_api_ms=result.duration_api_ms, turns=result.num_turns,
-                  input_tokens=usage.get("input_tokens"), output_tokens=usage.get("output_tokens"),
-                  cache_read_tokens=usage.get("cache_read_input_tokens"),
-                  cache_write_tokens=usage.get("cache_creation_input_tokens"),
-                  estimated_cost_usd=result.total_cost_usd, is_error=result.is_error,
+                  model=self.model, question=q.kind, **usage_details(result),
                   prompt=prompt, said=said.strip() or None)
         if not picked:
             raise RuntimeError("the agent never made a valid choice")
         return Answer(picked["option"], picked.get("thought", ""), picked.get("feeling", ""), picked.get("reasoning", ""))
-
-    async def _run(self, prompt, options):
-        result, said = None, ""
-
-        async def stream():   # in-process tools need streaming input
-            yield {"type": "user", "message": {"role": "user", "content": prompt}}
-
-        async for m in query(prompt=stream(), options=options):
-            if isinstance(m, AssistantMessage):
-                said += "".join(b.text for b in m.content if isinstance(b, TextBlock))
-            elif isinstance(m, ResultMessage):
-                result = m
-        if result is None:
-            raise RuntimeError("no result from the agent")
-        return result, said
 
     def _prompt(self, me, q, world, seen):
         place = world.town.place_name(me.pos)

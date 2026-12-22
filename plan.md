@@ -110,7 +110,7 @@ JSON Lines log, one file per run, written a line at a time.
 
 ### 2.2 The manager agent (Claude Agent SDK, acting through tools)
 - At setup: generates the town and the relationships, picks the murderer and the motive.
-- During the run: rules on actions code doesn't recognize (`rule_on_action`).
+- During the run: rules on actions code doesn't recognize, or whose legality is unclear (`rule_on_action`).
 - Chaos demon: when the town is quiet for N turns, it spawns an event (storm, power
   cut, stranger arrives) that follows the normal perception rules.
 - Never reveals what a character couldn't perceive, and never kills anyone itself.

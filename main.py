@@ -43,6 +43,7 @@ def main():
     ap.add_argument("--kills", type=int, default=3, help="the murderer wins after this many kills")
     ap.add_argument("--no-murder", action="store_true", help="a peaceful town (no murderer)")
     ap.add_argument("--scale", type=int, default=0, help="pixel size in the window: 2 or 3 (default: fit the screen)")
+    ap.add_argument("--manager", action="store_true", help="a Claude game manager sets up the mystery")
     ap.add_argument("--agent", action="append", default=[], metavar="NAME_OR_JOB",
                     help="run this resident with a Claude agent mind (e.g. detective); can repeat")
     ap.add_argument("--text", action="store_true", help="run in the terminal instead of a window")
@@ -63,7 +64,11 @@ def main():
     log.listeners.append(echo)
     world = World(log, seed)
     if not args.no_murder:
-        Crime(world, max_kills=args.kills)
+        setup = None
+        if args.manager:
+            from millbrook.manager import Manager
+            setup = Manager(world).setup().get("choose_murderer")
+        Crime(world, max_kills=args.kills, setup=setup)
     for who in args.agent:
         from millbrook.claude_mind import ClaudeMind
         found = [p for p in world.people if who.lower() in (p.name.lower(), p.job.lower())]

@@ -4,7 +4,7 @@ Code here decides what is true (who can see whom, whether an attack kills, what 
 is left). The choices (which weapon, whom to hunt, how to react to a scream, whether to
 report, whom to arrest) are questions put to each resident's mind (see minds.py), so the
 lab can hand them to d3 or Claude without touching this file. Choosing the murderer and
-motive at setup is still code: the manager agent's job in the lab.
+motive at setup comes from the game manager (manager.py) with --manager, else from the seed.
 """
 
 import math
@@ -58,16 +58,22 @@ class Evidence:
 
 
 class Crime:
-    def __init__(self, world, max_kills=3):
+    def __init__(self, world, max_kills=3, setup=None):
         self.world = w = world
         rng = w.rng
         self.max_kills = max_kills
         civilians = [p for p in w.people if p.job not in POLICE]
-        # DECISION (manager agent in the lab): who the murderer is, and why
-        self.murderer = m = rng.choice(civilians)
-        self.target = rng.choice([p for p in civilians if p is not m])
-        self.motive = rng.choice(MOTIVES)
-        self.careful = round(rng.uniform(0.2, 0.9), 2)
+        if setup:   # chosen by the game manager (manager.py), already checked there
+            self.murderer = m = w.by_name[setup["murderer"].lower()]
+            self.target = w.by_name[setup["target"].lower()]
+            self.motive, self.careful = setup["motive"], setup["careful"]
+            chosen_by = "manager"
+        else:       # the random setup
+            self.murderer = m = rng.choice(civilians)
+            self.target = rng.choice([p for p in civilians if p is not m])
+            self.motive = rng.choice(MOTIVES)
+            self.careful = round(rng.uniform(0.2, 0.9), 2)
+            chosen_by = "fate"
         self.kills = 0
         self.kill_sites = []          # (turn, pos, victim)
         self.last_attack = -10 ** 9
@@ -94,8 +100,9 @@ class Crime:
             w.arrival_hooks[action] = hook
         w.crime = self
         w.log.write("event", "world",
-                    f"Fate chooses {m.name} as the murderer: {m.name} {self.motive} ({self.target.name}).",
-                    cause="setup", secret=True, murderer=m.name, target=self.target.name,
+                    f"{'Fate' if chosen_by == 'fate' else 'The manager'} chooses {m.name} as the murderer: "
+                    f"{m.name} {self.motive} ({self.target.name}).",
+                    cause="setup", secret=True, chosen_by=chosen_by, murderer=m.name, target=self.target.name,
                     motive=self.motive, careful=self.careful, max_kills=max_kills)
 
     # ----------------------------------------------------------------------
