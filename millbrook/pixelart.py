@@ -71,9 +71,21 @@ STYLES = {
 COBBLE = (112, 104, 94)
 GRASS = (84, 126, 62)
 
+# new kinds of places (town.PLACE_STYLES): the game manager picks one of these looks
+PLACE_ART = {
+    "chapel": dict(wall=(214, 210, 198), beam=(96, 92, 110), top=(124, 120, 130), floor="flags", fc=(168, 162, 150), face="stone"),
+    "school": dict(wall=(178, 112, 84), beam=(92, 60, 40), top=(110, 72, 50), floor="planks", fc=(176, 136, 92), face="timber"),
+    "workshop": dict(wall=(150, 92, 72), beam=(82, 62, 52), top=(96, 70, 60), floor="stone", fc=(120, 108, 96), face="stone"),
+    "shop": dict(wall=(228, 218, 192), beam=(64, 112, 92), top=(90, 120, 100), floor="tiles", fc=(184, 160, 126), face="lines"),
+    "garden": dict(wall=(150, 150, 150), beam=(90, 90, 90), top=(110, 110, 110), floor="garden", fc=GRASS, face="stone"),
+}
+PLACE_SHIRTS = [(150, 70, 70), (70, 110, 150), (90, 130, 80), (150, 120, 60), (120, 80, 140), (60, 120, 120)]
+
 
 def style_of(b):
-    return STYLES["home"] if b.kind == "home" else STYLES[b.name]
+    if b.kind == "home":
+        return STYLES["home"]
+    return STYLES.get(b.name) or PLACE_ART[b.place["style"] if b.place else "shop"]
 
 
 # =================================================================================
@@ -190,6 +202,11 @@ class TownArt:
             g.fill(fc, (ox, oy, T, T))
             for _ in range(6):
                 g.fill(shade(fc, rng.choice([0.7, 0.85, 1.15])), (ox + rng.randint(0, 8), oy + rng.randint(0, 8), 2, 1))
+        elif kind == "garden":
+            self._grass_tile(g, ox, oy, rng)
+            if x == b.x + b.w // 2:     # a gravel path down the middle
+                g.fill((196, 180, 146), (ox + 2, oy, 6, T))
+                g.fill((170, 154, 120), (ox + 2, oy + rng.randint(0, 8), 2, 1))
         elif kind == "paving":
             g.fill(shade(fc, 0.84), (ox, oy, T, T))
             for row in range(0, T, 5):
@@ -251,8 +268,56 @@ class TownArt:
                         self._counter(g, px(tx), py(1, 2), (128, 84, 48))
             elif b.name == "Market":
                 pass  # stalls are tall props
+            elif b.place:
+                self._place_furniture(g, b, iw, ih, px, py)
             if b.walled:
                 self.interiors.append((pygame.Rect(ix * T, b.y * T, iw * T, (ih + 1) * T), b))
+
+    def _place_furniture(self, g, b, iw, ih, px, py):
+        """Default furniture for a new kind of place, by its style."""
+        style = b.place["style"]
+        mid = iw // 2
+        if style == "chapel":
+            g.fill((236, 232, 222), (px(mid, -4), py(0, 2), 2 * T - 2, 5))     # altar cloth
+            g.fill((150, 40, 52), (px(mid, 2), py(0, 2), 4, 5))
+            for ty in range(1, ih):
+                for tx in range(0, iw):
+                    if tx != mid:
+                        g.fill((112, 74, 44), (px(tx), py(ty, 3), T, 3))   # pews, an aisle down the middle
+                        g.fill((80, 52, 30), (px(tx), py(ty, 6), T, 1))
+        elif style == "school":
+            self._desk(g, px(mid, 0), py(0, 2))
+            for ty in range(2, ih, 2):
+                for tx in range(0, iw, 2):
+                    g.fill((150, 108, 66), (px(tx, 2), py(ty, 2), 6, 3))
+                    g.fill((100, 70, 42), (px(tx, 2), py(ty, 5), 6, 1))
+        elif style == "workshop":
+            for tx in range(0, iw - 1):
+                self._counter(g, px(tx), py(0, 1), (130, 96, 62))
+            for tx, ty in ((1, 2), (iw - 2, ih - 1)):
+                if ty < ih:
+                    g.fill((150, 112, 70), (px(tx, 1), py(ty, 1), 7, 7))   # crates
+                    g.fill((110, 80, 50), (px(tx, 1), py(ty, 4), 7, 1))
+            self._barrel(g, px(iw - 1, 2), py(ih - 1, 1))
+        elif style == "shop":
+            for tx in range(1, iw - 1):
+                self._counter(g, px(tx), py(1, 3), (120, 140, 110))
+            for k, tx in enumerate(range(1, iw - 1)):
+                g.fill([(200, 80, 60), (90, 140, 190), (220, 190, 80)][k % 3], (px(tx, 3), py(1, 3), 3, 2))
+        elif style == "garden":
+            rng = seeded("garden", b.name)
+            for tx in range(0, iw):
+                if abs(tx - mid) > 1 and rng.random() < 0.7:
+                    g.fill((96, 70, 46), (px(tx, 1), py(0, 1), 8, 6))           # flower beds
+                    for k in range(4):
+                        g.fill(rng.choice([(236, 220, 90), (220, 90, 120), (240, 240, 240), (170, 110, 220)]),
+                               (px(tx, 2 + rng.randint(0, 5)), py(0, 2 + rng.randint(0, 3)), 1, 1))
+            for ty in range(2, ih, 2):
+                for tx in (mid - 1, mid + 1):
+                    if 0 <= tx < iw:
+                        g.fill((128, 88, 52), (px(tx, 2), py(ty, 3), 6, 2))   # benches beside the path
+                        g.fill((90, 60, 36), (px(tx, 2), py(ty, 5), 1, 2))
+                        g.fill((90, 60, 36), (px(tx, 7), py(ty, 5), 1, 2))
 
     def _bed(self, g, x, y, hue, cross=False):
         g.fill((86, 56, 34), (x, y, 8, 10))
@@ -335,13 +400,14 @@ class TownArt:
     def _face(self, row, x, b, st, h, north):
         ox, oy = x * T, row * T + T - h
         self.rfill(row, st["wall"], (ox, oy, T, h))
-        if b.kind == "home" or b.name == "Tavern":
+        face = st.get("face")
+        if b.kind == "home" or b.name == "Tavern" or face == "timber":
             self.rfill(row, st["beam"], (ox, oy, T, 1))
             self.rfill(row, st["beam"], (ox + (0 if x % 2 else 5), oy, 1, h))
             if h > 4:
                 self.rfill(row, shade(st["wall"], 0.9), (ox, oy + h - 3, T, 3))  # wainscot
                 self.rfill(row, st["beam"], (ox, oy + h - 3, T, 1))
-        elif b.name in ("Smithy", "Police Station", "Town Hall"):
+        elif b.name in ("Smithy", "Police Station", "Town Hall") or face == "stone":
             for r in range(0, h, 3):
                 off = 0 if (r // 3) % 2 else 2
                 for c in range(-off, T, 5):
@@ -349,7 +415,7 @@ class TownArt:
                 self.rfill(row, shade(st["wall"], 0.82), (ox, oy + r, T, 1))
             if b.name == "Police Station":
                 self.rfill(row, st["beam"], (ox, oy + 1, T, 2))
-        elif b.name in ("Bakery", "Clinic"):
+        elif b.name in ("Bakery", "Clinic") or face == "lines":
             for r in range(1, h, 3):
                 self.rfill(row, shade(st["wall"], 0.9), (ox, oy + r, T, 1))
             self.rfill(row, st["beam"], (ox, oy + h - 2, T, 2) if h > 4 else (ox, oy, T, 1))
@@ -425,6 +491,8 @@ class TownArt:
             self.rfill(row, (200, 50, 50), (ox + 1, oy + 3, 8, 4))
             for x in inner[0:1] + inner[-1:]:
                 window(x)
+        elif b.place:
+            self._place_decor(b, st, row, oy, inner, window)
         elif b.name == "Town Hall":
             for x in inner[::2]:
                 ox = x * T
@@ -434,6 +502,46 @@ class TownArt:
             pygame.draw.circle(self.rows[row], (240, 236, 220), (ox + 5, oy + 4 - (row * T - STRIP_UP)), 3)
             self.rpx(row, OUTLINE, ox + 5, oy + 3)
             self.rpx(row, OUTLINE, ox + 6, oy + 4)
+
+    def _place_decor(self, b, st, row, oy, inner, window):
+        """The inner north wall of a new kind of place, by its style."""
+        style = b.place["style"]
+        mid = inner[len(inner) // 2]
+        if style == "chapel":
+            for x in inner[::2]:
+                if x == mid:
+                    continue
+                ox = x * T                                            # tall stained glass
+                self.rfill(row, OUTLINE, (ox + 2, oy + 1, 6, 8))
+                for k, c in enumerate([(180, 60, 70), (70, 100, 180), (210, 180, 70), (80, 150, 100)]):
+                    self.rfill(row, c, (ox + 3 + (k % 2) * 2, oy + 2 + (k // 2) * 3, 2, 3))
+            ox = mid * T
+            self.rfill(row, (214, 180, 80), (ox + 4, oy + 1, 2, 8))       # a gilt cross
+            self.rfill(row, (214, 180, 80), (ox + 2, oy + 3, 6, 2))
+        elif style == "school":
+            ox = inner[max(0, len(inner) // 2 - 1)] * T
+            self.rfill(row, (110, 80, 50), (ox, oy + 1, 3 * T, 7))        # blackboard
+            self.rfill(row, (44, 70, 56), (ox + 1, oy + 2, 3 * T - 2, 5))
+            for k in range(4):
+                self.rfill(row, (230, 230, 220), (ox + 3 + k * 6, oy + 3 + k % 2, 4, 1))
+            for x in inner[:1] + inner[-1:]:
+                window(x)
+        elif style == "workshop":
+            for k, x in enumerate(inner[1:4]):
+                self.rfill(row, (70, 70, 76), (x * T + 4, oy + 1, 1, 5))   # hanging tools
+                self.rfill(row, (120, 100, 70), (x * T + 3, oy + 5 + k % 2, 3, 2))
+            for x in inner[5::3]:
+                window(x)
+        elif style == "shop":
+            for x in inner[1:-1]:
+                ox = x * T
+                for r in (2, 6):
+                    self.rfill(row, (110, 78, 48), (ox, oy + r + 2, T, 1))   # shelves of jars
+                    for k in range(0, T - 1, 3):
+                        self.rfill(row, seeded("jar", x, r, k).choice([(170, 70, 60), (80, 130, 170), (200, 180, 80),
+                                                                     (110, 160, 100)]), (ox + k + 1, oy + r, 2, 2))
+            for x in inner[:1] + inner[-1:]:
+                window(x)
 
     # --- tall props: lamps, trees, market stalls -------------------------------
     def _paint_props(self):
@@ -452,6 +560,12 @@ class TownArt:
         for (x, y) in sorted(self._grass):
             if y >= 2 and rng.random() < 0.22:
                 self._tree(x, y, seeded("tree", x, y))
+        for b in self.town.buildings.values():
+            if b.place and not b.walled:       # open places get a sign on a post, and gardens a tree
+                self.signs.append((b.name, (b.x + b.w / 2) * T, b.y * T - 2))
+                if b.place["style"] == "garden":
+                    for tx in (b.x, b.x + b.w - 1):
+                        self._tree(tx, b.y + b.h - 1, seeded("tree", b.name, tx))
         market = self.town.buildings["Market"]
         for k, (tx, ty) in enumerate(((1, 1), (5, 1), (1, 4), (5, 4))):
             self._stall(market.x + tx, market.y + ty, [(190, 60, 60), (60, 120, 170), (200, 160, 50), (80, 150, 90)][k])
@@ -497,7 +611,7 @@ def person_sprite(p, facing="down", frame=0):
     skin = rng.choice(SKINS)
     hair = (176, 172, 168) if p.job == "retired" else rng.choice(HAIRS)
     cloth = CLOTH.get(colour, (150, 150, 150))
-    shirt = JOB_SHIRT.get(p.job, (140, 140, 140))
+    shirt = JOB_SHIRT.get(p.job) or seeded("job", p.job).choice(PLACE_SHIRTS)   # new jobs get their own colour
     body_c = cloth if garment in ("coat", "cloak", "jacket") else shirt
 
     s = pygame.Surface((SPRITE_W, SPRITE_H), pygame.SRCALPHA)
