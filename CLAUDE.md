@@ -7,7 +7,10 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
 - The user designs the world: ask before adding features, and don't build ahead of the plan.
 
 ## Run
-- Everything runs in the uv venv: `uv run main.py` (pygame window), `uv run main.py --text`
+- Everything runs in the uv venv: `uv run main.py` (pygame window), `uv run main.py --text`.
+  By default 10 main characters are agents, picked near the story (`pick_cast` in main.py: detective, murderer,
+  target, housemates, ties, officers, neighbours); `--agents N` changes it, `--agents 0` = scripted and free,
+  explicit `--agent` replaces the automatic pick
 - Repeatable demo: `uv run main.py --seed 7 --commands demo_commands.txt`; options `--kills N`, `--no-murder`
 - Agent run (phase 1): `uv run main.py --text --seed 7 --speed 0 --turns 1800 --agent detective --commands agent_commands.txt`;
   `--agent NAME_OR_JOB` (repeatable; a job picks the next resident with it) gives a resident a `ClaudeMind`. Agents think in background threads (at most 3);

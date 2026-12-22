@@ -35,6 +35,31 @@ def read_commands(path):
     return schedule
 
 
+def pick_cast(world, n):
+    """The n residents closest to the story, as main characters: the detective, the murderer,
+    the first target, their housemates and close ties, the officers, then their neighbours."""
+    if n <= 0:
+        return []
+    crime = world.crime
+    people = world.people
+    core = [p for p in people if p.job == "detective"]
+    if crime:
+        m, t = crime.murderer, crime.target
+        core += [m, t]
+        core += [p for p in people if p.home in (m.home, t.home)]
+        core += [p for p in people if p.name in t.friends | m.friends
+                 or any(o in (m.name, t.name) for _, o, _ in p.ties)]
+    core += [p for p in people if p.job == "officer"]
+    homes = {p.home for p in core}
+    core += [p for p in people if p.home in homes or p.workplace in {q.workplace for q in core if q.workplace}]
+    core += people
+    cast = []
+    for p in core:
+        if p not in cast:
+            cast.append(p)
+    return [p.name for p in cast[:n]]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seed", type=int, default=None, help="random seed (default: random)")
@@ -52,6 +77,9 @@ def main():
                     help="make this resident a main character (an agent): a name, or a job (e.g. detective); "
                          "repeat for several. The detective and the killer use Claude for every decision; "
                          "others ask d3 first and Claude when d3 is unsure")
+    ap.add_argument("--agents", type=int, default=10, metavar="N",
+                    help="with no --agent given, this many main characters are picked near the story "
+                         "(default 10; 0 = everyone scripted, no model calls)")
     ap.add_argument("--no-d3", action="store_true", help="every --agent uses Claude for every decision (no Ollama)")
     ap.add_argument("--text", action="store_true", help="run in the terminal instead of a window")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)  # "path:frame", for testing the window
@@ -85,7 +113,7 @@ def main():
                   town_map=choices.get("design_map"))
     if not args.no_murder:
         Crime(world, max_kills=args.kills, setup=choices.get("choose_murderer"))
-    for who in args.agent:
+    for who in args.agent or pick_cast(world, args.agents):
         from millbrook.claude_mind import ClaudeMind
         # a name picks that resident; a job picks the first of that job not yet played by an agent
         # (so '--agent officer --agent officer' gives both officers)
