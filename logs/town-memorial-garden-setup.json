@@ -1,0 +1,668 @@
+{
+ "model": "claude-sonnet-5-6",
+ "calls": {
+  "assign_roles": {
+   "residents": [
+    {
+     "name": "Mara",
+     "job": "detective",
+     "trait": "skeptical",
+     "backstory": "Came back to Millbrook after years in the city and trusts evidence over anyone she grew up with, including her cousin Lena."
+    },
+    {
+     "name": "Tobias",
+     "job": "officer",
+     "trait": "dutiful",
+     "backstory": "The mayor's godson, who does everything by the book and fears being thought to owe his badge to favour."
+    },
+    {
+     "name": "Ilse",
+     "job": "officer",
+     "trait": "curious",
+     "backstory": "Reads every old case file at night and has a standing card game with the barkeep."
+    },
+    {
+     "name": "Henrik",
+     "job": "mayor",
+     "trait": "nervous",
+     "backstory": "Won the last election narrowly and dreads any scandal about how the flood relief money was spent."
+    },
+    {
+     "name": "Greta",
+     "job": "barkeep",
+     "trait": "skeptical",
+     "backstory": "Runs the Tavern, holds half the town's tabs in her head and forgets none of them."
+    },
+    {
+     "name": "Oskar",
+     "job": "cook",
+     "trait": "nervous",
+     "backstory": "Greta's lodger and cook, a former soldier who cannot bear sudden noises."
+    },
+    {
+     "name": "Lena",
+     "job": "baker",
+     "trait": "dutiful",
+     "backstory": "Took over the family bakery when her parents drowned in the flood, and still raises her younger brother Felix."
+    },
+    {
+     "name": "Felix",
+     "job": "baker",
+     "trait": "curious",
+     "backstory": "Lena's brother, up before dawn and forever noticing who else is awake."
+    },
+    {
+     "name": "Rosa",
+     "job": "doctor",
+     "trait": "skeptical",
+     "backstory": "Signed the flood victims' death certificates and has never discussed that week since."
+    },
+    {
+     "name": "Anton",
+     "job": "nurse",
+     "trait": "credulous",
+     "backstory": "Gentle and talkative, he nurses old Agnes and believes her dreams mean something."
+    },
+    {
+     "name": "Clara",
+     "job": "clerk",
+     "trait": "dutiful",
+     "backstory": "Keeps the town ledgers and lately stays late, rechecking the flood relief accounts."
+    },
+    {
+     "name": "Jonas",
+     "job": "clerk",
+     "trait": "nervous",
+     "backstory": "Once engaged to Clara, he now shares her office and quietly does whatever the mayor asks."
+    },
+    {
+     "name": "Edda",
+     "job": "smith",
+     "trait": "skeptical",
+     "backstory": "A widowed master smith who lost her husband on the dam the night it broke."
+    },
+    {
+     "name": "Pavel",
+     "job": "smith",
+     "trait": "dutiful",
+     "backstory": "Edda's journeyman, saving every coin to marry Nina."
+    },
+    {
+     "name": "Nina",
+     "job": "merchant",
+     "trait": "curious",
+     "backstory": "Sells cloth at the Market and is engaged to Pavel, though Ruben once courted her."
+    },
+    {
+     "name": "Viktor",
+     "job": "merchant",
+     "trait": "skeptical",
+     "backstory": "A loud grain trader who quarrels with everyone, owes money at the Tavern and makes no secret of hating the mayor."
+    },
+    {
+     "name": "Hanne",
+     "job": "merchant",
+     "trait": "credulous",
+     "backstory": "Sells honey and remedies and tells fortunes to anyone who will sit still."
+    },
+    {
+     "name": "Bruno",
+     "job": "merchant",
+     "trait": "dutiful",
+     "backstory": "A quiet, well-liked timber dealer who supplied the dam repairs before the flood and has since paid for the memorial garden."
+    },
+    {
+     "name": "Sofie",
+     "job": "gardener",
+     "trait": "curious",
+     "backstory": "Tends the Memorial Garden, where her mother is remembered, and sees who visits and who stays away."
+    },
+    {
+     "name": "Emil",
+     "job": "laborer",
+     "trait": "credulous",
+     "backstory": "A big, good-hearted porter who will carry anything for a friend without asking what it is."
+    },
+    {
+     "name": "Agnes",
+     "job": "retired",
+     "trait": "nervous",
+     "backstory": "The former schoolteacher who taught half the town and now sleeps badly, watching the street from her window."
+    },
+    {
+     "name": "Kasimir",
+     "job": "retired",
+     "trait": "skeptical",
+     "backstory": "The old dam keeper, blamed by many for the flood, who insists the timbers he was given were rotten."
+    },
+    {
+     "name": "Lotte",
+     "job": "laborer",
+     "trait": "dutiful",
+     "backstory": "Hauls firewood for the Bakery ovens and supports her grandfather Otto."
+    },
+    {
+     "name": "Ruben",
+     "job": "laborer",
+     "trait": "nervous",
+     "backstory": "Hot-tempered and in debt, he has not forgiven Pavel for winning Nina."
+    },
+    {
+     "name": "Wilma",
+     "job": "retired",
+     "trait": "credulous",
+     "backstory": "Kasimir's patient wife, who has lost most of her friends for standing by him."
+    },
+    {
+     "name": "Otto",
+     "job": "retired",
+     "trait": "curious",
+     "backstory": "Lotte's grandfather, a retired carpenter who still knows good wood from bad."
+    },
+    {
+     "name": "Frieda",
+     "job": "drifter",
+     "trait": "curious",
+     "backstory": "Arrived last autumn asking questions about a brother who worked on the dam and vanished."
+    },
+    {
+     "name": "Matthias",
+     "job": "drifter",
+     "trait": "nervous",
+     "backstory": "Sleeps wherever he can, takes Greta's leftover soup and walks at night when others do not."
+    },
+    {
+     "name": "Ida",
+     "job": "drifter",
+     "trait": "skeptical",
+     "backstory": "A card sharp passing through who has stayed far longer than she meant to."
+    },
+    {
+     "name": "Gustav",
+     "job": "drifter",
+     "trait": "credulous",
+     "backstory": "A once-prosperous miller ruined by the flood, who now drinks and swears he hears the drowned."
+    }
+   ],
+   "places": [
+    {
+     "name": "Memorial Garden",
+     "purpose": "remembering the flood dead",
+     "style": "garden",
+     "walled": false,
+     "opens": 7,
+     "closes": 19,
+     "staff": "gardener",
+     "visitors": [
+      {
+       "who": [
+        "Bruno"
+       ],
+       "from": 7,
+       "to": 8,
+       "activity": "laying flowers"
+      },
+      {
+       "who": [
+        "Kasimir",
+        "Wilma"
+       ],
+       "from": 10,
+       "to": 11,
+       "activity": "mourning"
+      },
+      {
+       "who": [
+        "retired"
+       ],
+       "from": 15,
+       "to": 16,
+       "activity": "sitting"
+      },
+      {
+       "who": [
+        "Frieda",
+        "Edda"
+       ],
+       "from": 18,
+       "to": 19,
+       "activity": "remembrance"
+      }
+     ]
+    }
+   ],
+   "reasoning": "A flood after a failed dam, a scapegoated keeper and doubtful accounts give many people motives, while the generous timber dealer hides the real guilt."
+  },
+  "design_map": {
+   "buildings": [
+    {
+     "name": "House 1",
+     "x": 2,
+     "y": 2,
+     "w": 8,
+     "h": 7,
+     "door": "bottom",
+     "residents": [
+      "Agnes",
+      "Anton",
+      "Henrik",
+      "Tobias"
+     ]
+    },
+    {
+     "name": "Clinic",
+     "x": 12,
+     "y": 2,
+     "w": 10,
+     "h": 7,
+     "door": "bottom"
+    },
+    {
+     "name": "Town Hall",
+     "x": 24,
+     "y": 2,
+     "w": 12,
+     "h": 7,
+     "door": "bottom"
+    },
+    {
+     "name": "Police Station",
+     "x": 38,
+     "y": 2,
+     "w": 11,
+     "h": 7,
+     "door": "bottom"
+    },
+    {
+     "name": "House 2",
+     "x": 51,
+     "y": 2,
+     "w": 7,
+     "h": 6,
+     "door": "bottom",
+     "residents": [
+      "Bruno"
+     ]
+    },
+    {
+     "name": "Tavern",
+     "x": 2,
+     "y": 12,
+     "w": 11,
+     "h": 7,
+     "door": "bottom"
+    },
+    {
+     "name": "Bakery",
+     "x": 15,
+     "y": 12,
+     "w": 9,
+     "h": 7,
+     "door": "bottom"
+    },
+    {
+     "name": "Market",
+     "x": 26,
+     "y": 12,
+     "w": 12,
+     "h": 7,
+     "door": "top"
+    },
+    {
+     "name": "Smithy",
+     "x": 40,
+     "y": 12,
+     "w": 9,
+     "h": 7,
+     "door": "bottom"
+    },
+    {
+     "name": "Memorial Garden",
+     "x": 51,
+     "y": 11,
+     "w": 8,
+     "h": 8,
+     "door": "bottom"
+    },
+    {
+     "name": "House 3",
+     "x": 2,
+     "y": 22,
+     "w": 10,
+     "h": 8,
+     "door": "top",
+     "residents": [
+      "Greta",
+      "Oskar",
+      "Viktor",
+      "Ida",
+      "Matthias",
+      "Gustav"
+     ]
+    },
+    {
+     "name": "House 4",
+     "x": 14,
+     "y": 22,
+     "w": 9,
+     "h": 7,
+     "door": "top",
+     "residents": [
+      "Lena",
+      "Felix",
+      "Lotte",
+      "Otto"
+     ]
+    },
+    {
+     "name": "House 5",
+     "x": 25,
+     "y": 22,
+     "w": 9,
+     "h": 7,
+     "door": "top",
+     "residents": [
+      "Clara",
+      "Jonas",
+      "Mara",
+      "Ilse"
+     ]
+    },
+    {
+     "name": "House 6",
+     "x": 35,
+     "y": 22,
+     "w": 7,
+     "h": 7,
+     "door": "top",
+     "residents": [
+      "Nina",
+      "Hanne",
+      "Rosa",
+      "Sofie"
+     ]
+    },
+    {
+     "name": "House 7",
+     "x": 43,
+     "y": 22,
+     "w": 7,
+     "h": 7,
+     "door": "top",
+     "residents": [
+      "Edda",
+      "Pavel",
+      "Emil",
+      "Ruben"
+     ]
+    },
+    {
+     "name": "House 8",
+     "x": 52,
+     "y": 23,
+     "w": 7,
+     "h": 6,
+     "door": "top",
+     "residents": [
+      "Kasimir",
+      "Wilma",
+      "Frieda"
+     ]
+    }
+   ],
+   "reasoning": "Tavern lodgers crowd beside the Tavern, the shunned keeper's house stands apart, and Bruno lives alone up by the garden."
+  },
+  "set_relationships": {
+   "ties": [
+    {
+     "a": "Bruno",
+     "b": "Henrik",
+     "kind": "friend",
+     "note": "relief fund dinners"
+    },
+    {
+     "a": "Bruno",
+     "b": "Sofie",
+     "kind": "friend",
+     "note": "the memorial garden"
+    },
+    {
+     "a": "Bruno",
+     "b": "Emil",
+     "kind": "friend",
+     "note": "pays him for hauling"
+    },
+    {
+     "a": "Bruno",
+     "b": "Agnes",
+     "kind": "friend",
+     "note": "her old pupil"
+    },
+    {
+     "a": "Kasimir",
+     "b": "Bruno",
+     "kind": "rival",
+     "note": "rotten timber accusation"
+    },
+    {
+     "a": "Kasimir",
+     "b": "Wilma",
+     "kind": "friend",
+     "note": "long marriage"
+    },
+    {
+     "a": "Kasimir",
+     "b": "Otto",
+     "kind": "friend",
+     "note": "talk of timber"
+    },
+    {
+     "a": "Kasimir",
+     "b": "Edda",
+     "kind": "rival",
+     "note": "she blames him"
+    },
+    {
+     "a": "Kasimir",
+     "b": "Frieda",
+     "kind": "friend",
+     "note": "took her in"
+    },
+    {
+     "a": "Clara",
+     "b": "Kasimir",
+     "kind": "friend",
+     "note": "checking his story"
+    },
+    {
+     "a": "Clara",
+     "b": "Jonas",
+     "kind": "old_love",
+     "note": "broken engagement"
+    },
+    {
+     "a": "Clara",
+     "b": "Lena",
+     "kind": "friend",
+     "note": "since school"
+    },
+    {
+     "a": "Clara",
+     "b": "Ilse",
+     "kind": "friend",
+     "note": "share a house"
+    },
+    {
+     "a": "Henrik",
+     "b": "Jonas",
+     "kind": "friend",
+     "note": "loyal clerk"
+    },
+    {
+     "a": "Henrik",
+     "b": "Tobias",
+     "kind": "friend",
+     "note": "godson"
+    },
+    {
+     "a": "Viktor",
+     "b": "Henrik",
+     "kind": "rival",
+     "note": "open hatred"
+    },
+    {
+     "a": "Viktor",
+     "b": "Greta",
+     "kind": "debt",
+     "note": "unpaid tab"
+    },
+    {
+     "a": "Viktor",
+     "b": "Bruno",
+     "kind": "rival",
+     "note": "market quarrels"
+    },
+    {
+     "a": "Viktor",
+     "b": "Ida",
+     "kind": "friend",
+     "note": "card nights"
+    },
+    {
+     "a": "Greta",
+     "b": "Oskar",
+     "kind": "friend",
+     "note": "lodger and cook"
+    },
+    {
+     "a": "Greta",
+     "b": "Ilse",
+     "kind": "friend",
+     "note": "card game"
+    },
+    {
+     "a": "Matthias",
+     "b": "Oskar",
+     "kind": "friend",
+     "note": "leftover soup"
+    },
+    {
+     "a": "Gustav",
+     "b": "Matthias",
+     "kind": "friend",
+     "note": "night walkers"
+    },
+    {
+     "a": "Gustav",
+     "b": "Bruno",
+     "kind": "debt",
+     "note": "loan after the flood"
+    },
+    {
+     "a": "Ruben",
+     "b": "Ida",
+     "kind": "debt",
+     "note": "card losses"
+    },
+    {
+     "a": "Ruben",
+     "b": "Pavel",
+     "kind": "rival",
+     "note": "over Nina"
+    },
+    {
+     "a": "Ruben",
+     "b": "Nina",
+     "kind": "old_love",
+     "note": "once courted her"
+    },
+    {
+     "a": "Nina",
+     "b": "Pavel",
+     "kind": "friend",
+     "note": "engaged"
+    },
+    {
+     "a": "Nina",
+     "b": "Hanne",
+     "kind": "friend",
+     "note": "neighbouring stalls"
+    },
+    {
+     "a": "Edda",
+     "b": "Pavel",
+     "kind": "friend",
+     "note": "master and journeyman"
+    },
+    {
+     "a": "Emil",
+     "b": "Ruben",
+     "kind": "friend",
+     "note": "work mates"
+    },
+    {
+     "a": "Lena",
+     "b": "Felix",
+     "kind": "friend",
+     "note": "siblings"
+    },
+    {
+     "a": "Lotte",
+     "b": "Otto",
+     "kind": "friend",
+     "note": "granddaughter"
+    },
+    {
+     "a": "Lotte",
+     "b": "Lena",
+     "kind": "friend",
+     "note": "bakery work"
+    },
+    {
+     "a": "Mara",
+     "b": "Lena",
+     "kind": "friend",
+     "note": "cousins"
+    },
+    {
+     "a": "Rosa",
+     "b": "Mara",
+     "kind": "friend",
+     "note": "city-trained skeptics"
+    },
+    {
+     "a": "Anton",
+     "b": "Agnes",
+     "kind": "friend",
+     "note": "her nurse"
+    },
+    {
+     "a": "Anton",
+     "b": "Rosa",
+     "kind": "friend",
+     "note": "clinic"
+    },
+    {
+     "a": "Sofie",
+     "b": "Frieda",
+     "kind": "friend",
+     "note": "evenings in the garden"
+    },
+    {
+     "a": "Wilma",
+     "b": "Hanne",
+     "kind": "friend",
+     "note": "fortunes told"
+    }
+   ],
+   "reasoning": "Loyalties split over who is to blame for the flood, with love and card debts supplying red herrings."
+  },
+  "choose_murderer": {
+   "murderer": "Bruno",
+   "target": "Clara",
+   "motive": "knows the ledgers Clara keeps can prove that the rotten dam timber came from him, and must silence them",
+   "careful": 0.65,
+   "reasoning": "The town's quiet benefactor is the last suspect, while Jonas, Ruben, Viktor and Kasimir all draw attention."
+  }
+ }
+}
