@@ -52,6 +52,11 @@ KIND_C = {
     "ui": (130, 220, 160),
 }
 
+NOTABLE_C = {"event": (214, 196, 140), "body": (255, 150, 140), "police": (150, 200, 255),
+             "agent": (150, 200, 255), "person": GHOST, "secret": (255, 110, 100)}
+REPLY_MS = 20000                   # how long a command's answer stays in the calm view
+TEXT_CACHE_MAX = 4000              # rendered text surfaces kept between frames
+
 COMMANDS = {"whisper", "look", "where", "who", "map", "pause", "resume", "speed", "help", "quit"}
 BUBBLE_MS = 2600
 BUBBLE_TURNS = 12
@@ -74,6 +79,20 @@ def wrap(font, text, width):
 
 
 FONT_NAMES = ("dejavusans", "freesans", "liberationsans")   # cover Hebrew and most scripts
+
+
+def fit(font, text, width):
+    """The text cut to one line of at most width pixels, ending in an ellipsis if cut."""
+    if font.size(text)[0] <= width:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if font.size(text[:mid].rstrip() + "…")[0] <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo].rstrip() + "…"
 
 
 def load_font(size):
@@ -148,6 +167,12 @@ class App:
         self.blood = {}
 
         self.feed = deque(maxlen=200)
+        self.full_feed = False    # F4: the busy feed instead of the calm "now" view
+        self.notable = deque(maxlen=60)   # (clock, text, color key, secret) for the calm view
+        self.reply = (0, [])      # (ticks, lines): the latest answer to a typed command
+        self.quiet_ui = False     # set while a click runs 'look' (the side panel shows it)
+        self.text_cache = {}
+        self.fit_cache = {}
         self.bubbles = {}         # name -> (text, color, expires_ms, thought, turn)
         self.rings = {}           # name -> (color, expires_ms, turn)
         self.sounds = []          # (start_ms, color, loudness, {tile: distance after walls})
@@ -164,12 +189,50 @@ class App:
         pygame.key.start_text_input()
 
     def txt(self, font, text, color):
-        return font.render(visual(str(text)), True, color)
+        """Rendered text, cached: the window draws the same lines at 60 frames a second."""
+        key = (id(font), str(text), color)
+        img = self.text_cache.get(key)
+        if img is None:
+            if len(self.text_cache) > TEXT_CACHE_MAX:
+                self.text_cache.clear()
+            img = self.text_cache[key] = font.render(visual(str(text)), True, color)
+        return img
+
+    def fit(self, font, text, width):
+        key = (id(font), text, width)
+        out = self.fit_cache.get(key)
+        if out is None:
+            if len(self.fit_cache) > TEXT_CACHE_MAX:
+                self.fit_cache.clear()
+            out = self.fit_cache[key] = fit(font, text, width)
+        return out
 
     # --- log and feed -----------------------------------------------------
     def ui_line(self, text):
-        for line in str(text).splitlines():
+        lines = str(text).splitlines()
+        for line in lines:
             self.feed.append(("ui", self.world.clock_text(), line, False))
+        if not self.quiet_ui and lines:
+            now = pygame.time.get_ticks()
+            start, old = self.reply
+            self.reply = (now, old + lines) if now - start < 100 else (now, lines)   # one answer may come in parts
+
+    def notable_kind(self, e):
+        """For the calm view: what kind of notable moment this entry is, or None."""
+        kind, cause = e["kind"], e.get("cause")
+        if e.get("secret"):
+            return "secret" if kind == "event" and cause in ("murder attempt", "theft", "carelessness") else None
+        if kind == "event" and cause in FFWD_CAUSES:
+            return "event"
+        if kind == "perceive" and "victim" in e:
+            return "body"
+        if kind == "think" and e["who"] == "police":
+            return "police"
+        if kind == "think" and e.get("source") not in (None, "script"):
+            return "agent"
+        if kind == "person" and e.get("action") == "whisper":
+            return "person"
+        return None
 
     def interesting(self, e):
         """Worth stopping a fast-forward for: what the town would notice (plus secrets under F2)."""
@@ -208,6 +271,11 @@ class App:
             kind == "event" and cause not in ("setup", "routine", "plan expired", "") and not cause.startswith("plan"))
         if show:
             self.feed.append((kind, e["clock"], e["text"], bool(e.get("secret"))))
+        note = self.notable_kind(e)
+        if note:
+            self.notable.append((e["clock"], e["text"], note, bool(e.get("secret"))))
+        if who == "ghost" and kind == "error":       # a typed command the world ignored
+            self.reply = (now, [e["text"]])
 
     def add_sound(self, e, now):
         """Work out once how far the sound carries to each tile: distance, plus a cost per wall."""
@@ -380,7 +448,11 @@ class App:
                 if best is not self.selected:
                     self.selected = best
                     if best:
-                        self.ghost.handle(f"look {best.name}", self.control)
+                        self.quiet_ui = True
+                        try:
+                            self.ghost.handle(f"look {best.name}", self.control)
+                        finally:
+                            self.quiet_ui = False
         elif ev.type == pygame.TEXTINPUT:
             self.input += ev.text
         elif ev.type == pygame.KEYDOWN:
@@ -398,6 +470,8 @@ class App:
                     self.start_ffwd()
                 else:
                     self.stop_ffwd("stopped by you.")
+            elif ev.key == pygame.K_F4:
+                self.full_feed = not self.full_feed
             elif ev.key == pygame.K_F2:
                 self.reveal = not self.reveal
                 self.ui_line("Secrets revealed: the murderer is outlined in red." if self.reveal else "Secrets hidden.")
@@ -723,7 +797,8 @@ class App:
         elif self.world.waiting_for() and not self.control["paused"]:
             state = "waiting…"
         s.blit(self.txt(self.f, f"turn {self.world.turn}   {state}", DIM), (210, 13))
-        hint = "click a resident · type + Enter to whisper · Tab pause · Up/Down speed · F3 skip ahead · Esc deselect · F2 secrets"
+        hint = ("click a resident · type + Enter to whisper · Tab pause · Up/Down speed · F2 secrets · F3 skip ahead · "
+                + ("F4 calm view" if self.full_feed else "F4 full feed") + " · Esc deselect")
         img = self.txt(self.f_small, hint, DIM)
         s.blit(img, (self.WIN_W - img.get_width() - 12, 14))
 
@@ -830,12 +905,81 @@ class App:
         if not seen:
             s.blit(self.txt(self.f_small, "· nobody" if not p.asleep else "· nothing (asleep)", DIM), (x0 + 6, y))
 
+    def story_line(self):
+        """Where the case stands, in one line (only what the town knows, plus the murderer under F2)."""
+        crime, people = self.world.crime, self.world.people
+        if not crime:
+            return "A peaceful town tonight: there is no murderer."
+        dead = sum(1 for q in people if not q.alive)
+        found = [e.victim for e in crime.evidence if e.kind == "body" and e.found]
+        held = [q.name for q in people if q.arrested]
+        parts = [f"bodies found: {', '.join(found)}" if found else "no body found yet"]
+        if dead > len(found):
+            parts.append(f"{dead - len(found)} dead not yet found")
+        if crime.case_open or found:
+            parts.append(f"police suspect {', '.join(crime.last_top)}" if crime.last_top else "police have no suspect")
+        if held:
+            parts.append(f"in a cell: {', '.join(held)}")
+        if self.reveal:
+            parts.append(f"[secret] murderer: {crime.murderer.name}")
+        return "Case: " + " · ".join(parts)
+
+    def thinking_line(self):
+        """Who is thinking right now; secret questions (the murderer's) only under F2."""
+        now = []
+        for name, t in list(self.world.thinking.items()):
+            if t.q.secret and not self.reveal:
+                continue
+            mins = self.world.turn - t.turn
+            now.append(f"{name} ({'secret ' if t.q.secret else ''}{t.q.kind}, {mins} min)")
+        if now:
+            return "Thinking now: " + ", ".join(now)
+        agents = [p.name for p in self.world.people if getattr(p.mind, "slow", False) and p.alive]
+        if agents:
+            return f"Agents: {', '.join(agents)}, nobody is thinking right now."
+        return "No agents in town: everyone follows the script."
+
+    def draw_now(self, top):
+        """The calm view: the case, who is thinking, and the last few notable moments."""
+        s = self.screen
+        x, width = 14, self.MAP_W - 28
+        s.blit(self.txt(self.f, "Now", DIM), (x, top + 10))
+        hint = self.txt(self.f_small, "F4: full feed", DIM)
+        s.blit(hint, (self.MAP_W - hint.get_width() - 12, top + 12))
+        y = top + 36
+        step = 24
+        s.blit(self.txt(self.f, self.fit(self.f, self.story_line(), width), (240, 160, 150)), (x, y))
+        y += step
+        s.blit(self.txt(self.f, self.fit(self.f, self.thinking_line(), width), KIND_C["think"]), (x, y))
+        y += step
+        rows = (top + self.FEED_H - 8 - y) // step
+        ticks, lines = self.reply
+        reply = lines and pygame.time.get_ticks() - ticks < REPLY_MS
+        moments = [m for m in self.notable if not m[3] or self.reveal][-(rows - (1 if reply else 0)):]
+        if not moments and not reply:
+            s.blit(self.txt(self.f, "Nothing notable has happened yet.", DIM), (x, y))
+        tx = x + self.f.size("Day 9 00:00")[0] + 14
+        for clock, text, note, _ in moments:
+            s.blit(self.txt(self.f_small, clock, DIM), (x, y + 2))
+            s.blit(self.txt(self.f, self.fit(self.f, text, self.MAP_W - tx - 14), NOTABLE_C[note]), (tx, y))
+            y += step
+        if reply:
+            answer = [ln for ln in lines if not ln.startswith("> ")] or lines   # the answer, not the echoed command
+            more = f"   (F4: all {len(answer)} lines)" if len(answer) > 1 else ""
+            text = self.fit(self.f, answer[0].strip(), width - self.f.size(more)[0]) + more
+            s.blit(self.txt(self.f, text, KIND_C["ui"]), (x, y))
+
     def draw_feed(self):
         s = self.screen
         top = self.HUD_H + self.MAP_H
         rect = pygame.Rect(0, top, self.MAP_W, self.FEED_H)
         pygame.draw.rect(s, (18, 16, 24), rect)
         pygame.draw.rect(s, PANEL_EDGE, rect, 2)
+        if not self.full_feed:
+            self.draw_now(top)
+            return
+        hint = self.txt(self.f_small, "F4: calm view", DIM)
+        s.blit(hint, (self.MAP_W - hint.get_width() - 12, top + 8))
         y = top + self.FEED_H - 8
         for kind, clock, text, secret in reversed(self.feed):
             if secret and not self.reveal:
@@ -845,7 +989,7 @@ class App:
             lines = wrap(self.f_small, text, self.MAP_W - 130)
             for ln in reversed(lines):
                 y -= 17
-                if y < top + 6:
+                if y < top + 24:
                     return
                 s.blit(self.txt(self.f_small, ln, KIND_C.get(kind, TEXT)), (108, y))
             s.blit(self.txt(self.f_small, clock, DIM), (12, y))
