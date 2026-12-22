@@ -6,6 +6,10 @@ question. It answers through `choose`, which the world checks: an option that do
 exist is refused, and the agent may try again. Some questions (an ended plan, a new part
 of the day) also offer `move`: go to a place and stay a while, which the world checks
 (the place exists, can be reached, the agent is not held in a cell) and turns into a Plan.
+Many questions offer `talk`: say a line to someone near enough (no wall between, awake).
+The world speaks it through World.say, so others may overhear; a scripted listener weighs
+it like a rumor when it is news, and an agent listener gets it in its inbox. Words are
+only words: they never change what is true.
 Code still decides what is true; the agent only decides what the character tries.
 
 Logged per wake-up: `wake` (why, and the inbox), `tool` (each choose call, accepted or
@@ -19,7 +23,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ResultMessag
                               create_sdk_mcp_server, query, tool)
 
 from .minds import Answer, Mind
-from .world import STAY_MINUTES, check_move
+from .world import STAY_MINUTES, TALKS_PER_WAKE, check_move, check_talk
 
 MODEL = "claude-haiku-5-5"
 TIMEOUT_S = 90
@@ -29,8 +33,10 @@ SYSTEM = """You are {name}, the {job} of Millbrook, a small town. You are {trait
 You live in {home}{work}. You look like {look}.{story}
 You only know what you have perceived yourself. Stay in character.
 Whenever you are asked what to do, decide by calling exactly one deciding tool, once:
-`choose` with one of the option keys you are given, or `move` when it is offered. If a
-tool refuses, read why and try again. Keep `thought` to one short sentence in the third
+`choose` with one of the option keys you are given, or `move` when it is offered. Before
+that, when `talk` is offered, you may say something to someone near you (at most twice).
+Others hear your words and decide for themselves whether to believe them. If a tool
+refuses, read why and try again. Keep `thought` to one short sentence in the third
 person, starting with your name (it is shown to others watching the town)."""
 
 THOUGHT = {"thought": {"type": "string", "description": "one short sentence, third person, starting with your name"},
@@ -100,7 +106,7 @@ class ClaudeMind(Mind):
         system = SYSTEM.format(name=me.name, job=me.job, trait=me.trait, home=me.home, look=me.look,
                                story=(f"\nYour story: {me.backstory}" if me.backstory else "") + ties_text(me),
                                work=f" and work at the {me.workplace}" if me.workplace else "")
-        entries, picked, action = [], {}, {}
+        entries, picked, action, talks = [], {}, {}, []
 
         def answer(name, args, ok, why, shown):
             entries.append(("tool", me.name, f"{me.name} calls {name}('{shown}')" + ("" if ok else f": refused, {why}."),
@@ -142,7 +148,23 @@ class ClaudeMind(Mind):
                 action.update(act)
             return answer("move", args, ok, why, args.get("place", ""))
 
-        tools = [choose] + [t for t in (move,) if t.name in q.tools]
+        @tool("talk", f"Say one line to someone near you (at most {TALKS_PER_WAKE} per decision). Then still decide.",
+              {"type": "object",
+               "properties": {
+                   "to": {"type": "string", "description": "who: a name, or a description as you see them"},
+                   "line": {"type": "string", "description": "what you say, in your own words (one or two sentences)"},
+                   "news": {"type": "boolean", "description": "true if you are telling them something you want them "
+                            "to believe and pass on; false for ordinary conversation or questions"}},
+               "required": ["to", "line", "news"]})
+        async def talk(args):
+            ok, why, said = check_talk(ctx, args, len(talks))   # reads only the snapshot
+            if ok and picked:
+                ok, why = False, "you already decided; talk before deciding"
+            if ok:
+                talks.append(said)
+            return answer("talk", args, ok, why, args.get("to", ""))
+
+        tools = [choose] + [t for t in (move, talk) if t.name in q.tools]
 
         def work():   # in a worker thread: no world or log access here
             options = ClaudeAgentOptions(
@@ -158,7 +180,7 @@ class ClaudeMind(Mind):
             if not picked:
                 raise RuntimeError("the agent never made a valid choice")
             return Answer(picked["option"], picked.get("thought", ""), picked.get("feeling", ""),
-                          picked.get("reasoning", ""), action=dict(action) or None)
+                          picked.get("reasoning", ""), action=dict(action) or None, talks=list(talks))
         return work, entries
 
     def _prompt(self, me, q, world, seen, ctx=None):
@@ -173,5 +195,11 @@ class ClaudeMind(Mind):
             places = [n for n, ok in ctx["places"].values() if ok and not n.startswith("street")]
             lines += [f"- or call `move` to go somewhere else and stay a while. Places in Millbrook: "
                       f"{', '.join(places)} (your home is {me.home}); or 'street near <place>', or 'street' to wander."]
-        lines += ["", "Decide now: call " + ("`choose` or `move`." if "move" in q.tools else "the choose tool.")]
+        if "talk" in q.tools:
+            near = [label + (" (asleep)" if not awake else "") for label, _, awake in ctx["nearby"].values()]
+            lines += ["", ("People near enough to talk to: " + ", ".join(near) + ".") if near
+                      else "Nobody is near enough to talk to."]
+        lines += ["", "Decide now: call " + ("`choose` or `move`." if "move" in q.tools else "the choose tool.")
+                  + (" You may `talk` first: ask what they know, tell them something, or answer them."
+                     if "talk" in q.tools and ctx["nearby"] else "")]
         return "\n".join(lines)

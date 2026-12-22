@@ -26,6 +26,7 @@ QUESTION_KINDS = {
     "hunt": "(murderer) tonight's victim: hunt:<name>, stay_home",
     "arrest": "(investigator) the clues so far: arrest:<name>, wait",
     "plan": "(agents) my plan ended or my day moves on: routine, or the move tool",
+    "spoken_to": "(agents) someone spoke to me: carry_on, or the move tool (talk back with the talk tool)",
 }
 
 
@@ -36,7 +37,7 @@ class Question:
     options: dict          # option key -> what it means
     facts: dict = field(default_factory=dict)
     secret: bool = False   # the murderer's own thoughts stay hidden from the person
-    tools: tuple = ()      # action tools a mind that can act may use instead of an option ("move")
+    tools: tuple = ()      # action tools a mind that can act may use: "move" (instead of an option), "talk"
 
 
 @dataclass
@@ -46,6 +47,7 @@ class Answer:
     feeling: str = ""
     reasoning: str = ""
     action: dict = None    # a checked tool call that replaces the option (choice is then the tool's name)
+    talks: list = field(default_factory=list)   # checked `talk` calls: dicts with to, line, news
 
 
 @dataclass
@@ -160,6 +162,9 @@ class ScriptedMind(Mind):
 
     def _plan(self, me, q, world):
         return Answer("routine")
+
+    def _spoken_to(self, me, q, world):
+        return Answer("carry_on")
 
     def _arrest(self, me, q, world):
         scores = q.facts["scores"]
