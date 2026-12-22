@@ -2,8 +2,9 @@
 
 import math
 import random
+from concurrent.futures import ThreadPoolExecutor
 
-from .minds import Question, ScriptedMind
+from .minds import Question, ScriptedMind, Thought
 from .people import Plan, populate
 from .town import DAY_END, DAY_START, Town, make_layout
 
@@ -54,6 +55,9 @@ class World:
         self.arrival_hooks = {}     # plan.action -> callable(person, plan)
         self.crime = None
         self.fallback_mind = ScriptedMind()
+        self.pool = ThreadPoolExecutor(max_workers=self.MAX_THINKING, thread_name_prefix="mind")
+        self.thinking = {}          # name -> Thought, for agents thinking right now
+        self.waiting_questions = {} # name -> [(question, then)] asked while they were busy
         log.listeners.append(self._to_inboxes)
         for p in self.people:
             p.mind = ScriptedMind()
@@ -93,6 +97,10 @@ class World:
 
     # --- main step ----------------------------------------------------------
     def step(self):
+        """Advance one minute. Returns False (and does nothing) while waiting for a slow thought."""
+        self._collect_thoughts()
+        if self.waiting_for():
+            return False
         self.turn += 1
         self._sync_clock()
         m = self.minute_of_day
@@ -110,6 +118,7 @@ class World:
         if self.crime:
             self.crime.step()
         self._chatter()
+        return True
 
     def living(self):
         return [p for p in self.people if p.alive]
@@ -144,6 +153,8 @@ class World:
         return self.rng.choice(self.town.buildings[place].tiles)
 
     def _move(self, p):
+        if p.name in self.thinking:
+            return                  # stands still while thinking
         if p.path:
             p.pos = p.path.pop(0)
         elif p.current and p.current[1] == "street" and p.pos == p.target:
@@ -287,10 +298,14 @@ class World:
                      {"believe": "believe it and pass it on", "doubt": "don't believe it"},
                      {"speaker": speaker.name, "credibility": round(speaker.credibility, 2),
                       "from_voice": speaker.rumor_from == "voice", "rumor": speaker.rumor})
-        if self.ask(listener, q).choice == "believe":
-            listener.rumor, listener.rumor_from, listener.told = speaker.rumor, speaker.name, set()
-            if self.crime:
-                self.crime.on_news(listener, speaker.rumor)
+        rumor, source = speaker.rumor, speaker.name
+
+        def then(a):
+            if a.choice == "believe":
+                listener.rumor, listener.rumor_from, listener.told = rumor, source, set()
+                if self.crime:
+                    self.crime.on_news(listener, rumor)
+        self.ask(listener, q, then)
 
     # --- perception inboxes ----------------------------------------------------------
     INBOX_SIZE = 40
@@ -315,23 +330,85 @@ class World:
             p.inbox_lost += 1
 
     # --- minds --------------------------------------------------------------------
-    def ask(self, p, q):
-        """Ask a resident's mind a question; log its thought; fall back to the script on failure."""
+    MAX_THINKING = 3          # agents thinking at the same time; the rest wait their turn
+    MAX_THINK_TURNS = 15      # the world waits for a thought older than this many minutes
+
+    def ask(self, p, q, then=None):
+        """Ask a resident's mind a question, then call then(answer).
+
+        A quick mind (the script, d3) answers at once. A slow mind (a Claude agent) thinks
+        in the background while the town goes on; the resident stands still meanwhile, and
+        then() runs when the answer arrives. A question for someone already thinking waits
+        until they finish (a newer question of the same kind replaces an older one)."""
         mind = p.mind or self.fallback_mind
+        if getattr(mind, "slow", False):
+            if p.name in self.thinking:
+                queue = self.waiting_questions.setdefault(p.name, [])
+                queue[:] = [(qq, tt) for qq, tt in queue if qq.kind != q.kind] + [(q, then)]
+                return None
+            try:
+                work, entries = mind.begin(p, q, self)
+            except Exception as e:
+                return self._fallback(p, q, then, mind, e)
+            self.thinking[p.name] = Thought(p, q, then, mind, self.pool.submit(work), entries, self.turn)
+            return None
         try:
             a = mind.decide(p, q, self)
-            if a.choice not in q.options:
-                raise ValueError(f"chose '{a.choice}', which is not one of {sorted(q.options)}")
+            self._check(a, q)
         except Exception as e:  # a model call failed or answered nonsense: the character falls back to its script
-            self.log.write("error", p.name, f"{p.name}'s mind failed on a {q.kind} question; scripted rules decide instead.",
-                           error=f"{type(e).__name__}: {e}", fallback="script", mind=mind.source)
-            mind = self.fallback_mind
-            a = mind.decide(p, q, self)
+            return self._fallback(p, q, then, mind, e)
+        return self._settle(p, q, then, mind, a)
+
+    @staticmethod
+    def _check(a, q):
+        if a.choice not in q.options:
+            raise ValueError(f"chose '{a.choice}', which is not one of {sorted(q.options)}")
+
+    def _fallback(self, p, q, then, mind, e):
+        self.log.write("error", p.name, f"{p.name}'s mind failed on a {q.kind} question; scripted rules decide instead.",
+                       error=f"{type(e).__name__}: {e}", fallback="script", mind=mind.source,
+                       **({"secret": True} if q.secret else {}))
+        return self._settle(p, q, then, self.fallback_mind, self.fallback_mind.decide(p, q, self))
+
+    def _settle(self, p, q, then, mind, a):
         if a.thought:
             self.log.write("think", p.name, a.thought, source=mind.source, reasoning=a.reasoning,
                            feeling=a.feeling, question=q.kind, choice=a.choice,
                            **({"secret": True} if q.secret else {}))
+        if then:
+            then(a)
         return a
+
+    def _collect_thoughts(self):
+        """Apply the answers of agents that finished thinking (on the main thread)."""
+        for name, t in list(self.thinking.items()):
+            if not t.future.done():
+                continue
+            del self.thinking[name]
+            for kind, who, text, details in t.entries:   # what the agent did while thinking
+                self.log.write(kind, who, text, **details)
+            if not t.person.alive or t.person.arrested:
+                continue
+            try:
+                a = t.future.result()
+                self._check(a, t.q)
+            except Exception as e:
+                self._fallback(t.person, t.q, t.then, t.mind, e)
+            else:
+                self._settle(t.person, t.q, t.then, t.mind, a)
+            queued = self.waiting_questions.pop(name, [])
+            if queued:
+                q, then = queued.pop(0)
+                if queued:
+                    self.waiting_questions[name] = queued
+                self.ask(t.person, q, then)
+
+    def waiting_for(self):
+        """Residents whose thinking has taken so long that the world waits for them."""
+        return [t.person for t in self.thinking.values() if self.turn - t.turn >= self.MAX_THINK_TURNS]
+
+    def close(self):
+        self.pool.shutdown(wait=False, cancel_futures=True)
 
     # --- the ghost ------------------------------------------------------------
     def whisper(self, target, text):
@@ -357,7 +434,9 @@ class World:
         if place:
             options["investigate"] = f"go and see what is at the {place}"
         q = Question("whisper", f"A voice from nowhere whispers to me: '{text}'", options, {"text": text, "place": place})
-        choice = self.ask(target, q).choice
+        self.ask(target, q, lambda a: self._on_whisper(target, a.choice, text, place))
+
+    def _on_whisper(self, target, choice, text, place):
         if choice == "believe":
             target.rumor, target.rumor_from, target.told = text, "voice", set()
         elif choice == "hide":

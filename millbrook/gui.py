@@ -306,7 +306,8 @@ class App:
                 self.ui_line(f"> {cmd}")
                 self.ghost.handle(cmd, self.control)
             self.prev_pos = {p.name: p.pos for p in self.world.people}
-            self.world.step()
+            if not self.world.step():
+                break                       # waiting for an agent to finish thinking
             self.last_step = time.monotonic()
             if self.world.finished:
                 break
@@ -324,7 +325,8 @@ class App:
                 self.ui_line(f"> {cmd}")
                 self.ghost.handle(cmd, self.control)
             self.prev_pos = {p.name: p.pos for p in self.world.people}
-            self.world.step()
+            if not self.world.step():
+                break                       # waiting for an agent to finish thinking
             self.last_step = time.monotonic()
             if self.world.finished:
                 self.stop_ffwd(self.world.finished)
@@ -653,9 +655,14 @@ class App:
     def draw_bubbles(self):
         now = pygame.time.get_ticks()
         by_name = {p.name: p for p in self.world.people}
-        for name, (text, color, expires, thought, turn) in list(self.bubbles.items()):
+        bubbles = dict(self.bubbles)
+        dots = "." * (1 + (now // 400) % 3)
+        for name, t in list(self.world.thinking.items()):   # agents at work right now
+            if not t.q.secret or self.reveal:
+                bubbles[name] = (f"thinking{dots}", TEXT, now + 1, True, self.world.turn)
+        for name, (text, color, expires, thought, turn) in bubbles.items():
             if expires < now or name not in by_name or self.world.turn - turn > BUBBLE_TURNS:
-                del self.bubbles[name]
+                self.bubbles.pop(name, None)
                 continue
             x, y = self.draw_pos(by_name[name])
             head = y - (SPRITE_H + 1) * self.S
@@ -703,8 +710,14 @@ class App:
         if dark >= 0.5:
             pygame.draw.circle(s, PANEL, (24, self.HUD_H // 2 - 3), 8)
         s.blit(self.txt(self.f_big, self.world.clock_text(), TEXT), (38, 10))
+        waiting = [p.name for p in self.world.waiting_for()
+                   if not self.world.thinking[p.name].q.secret or self.reveal]
         state = "FAST-FORWARD" if self.ffwd is not None else "PAUSED" if self.control["paused"] else (
             "fastest" if self.control["speed"] <= 0 else f"{self.control['speed']:.2f}s / minute")
+        if waiting and not self.control["paused"]:
+            state = f"waiting for {', '.join(waiting)} to think"
+        elif self.world.waiting_for() and not self.control["paused"]:
+            state = "waiting…"
         s.blit(self.txt(self.f, f"turn {self.world.turn}   {state}", DIM), (210, 13))
         hint = "click a resident · type + Enter to whisper · Tab pause · Up/Down speed · F3 skip ahead · Esc deselect · F2 secrets"
         img = self.txt(self.f_small, hint, DIM)

@@ -92,6 +92,7 @@ def main():
             path, _, frame = args.screenshot.rpartition(":")
             shot = (path, int(frame))
         App(world, ghost, control, schedule, scale=args.scale).run(screenshot=shot)
+        world.close()
         reason = control.get("reason", "quit by the ghost")
         log.write("event", "world", f"The run ends ({reason}) at {world.clock_text()}.", cause=reason)
         log.close()
@@ -121,7 +122,9 @@ def main():
             if control["paused"]:
                 time.sleep(0.05)
                 continue
-            world.step()
+            if not world.step():
+                time.sleep(0.05)            # waiting for an agent that has thought for too long
+                continue
             if world.minute_of_day % 60 == 0 and not args.quiet:
                 print(f"-- {world.clock_text()} --", flush=True)
             if world.finished:
@@ -134,6 +137,7 @@ def main():
                 time.sleep(control["speed"])
     except KeyboardInterrupt:
         reason = "interrupted"
+    world.close()
     log.write("event", "world", f"The run ends ({reason}) at {world.clock_text()}.", cause=reason)
     log.close()
     print(f"\nLog written to {log.path}")

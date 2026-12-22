@@ -118,7 +118,7 @@ class Crime:
     # --- the murderer ---------------------------------------------------------
     def _murderer_turn(self):
         w, m = self.world, self.murderer
-        if not m.alive or m.arrested or w.finished:
+        if not m.alive or m.arrested or w.finished or m.name in w.thinking:
             return
         minute = w.minute_of_day
         night = minute >= HUNT_START or minute < HUNT_END
@@ -133,33 +133,42 @@ class Crime:
                 distances = {f"take:{k}": round(math.dist(i.pos, m.pos), 1) for k, i in enumerate(free)}
                 q = Question("weapon", "I need a weapon, and I know where some are kept.", options,
                              {"distances": distances, "motive": self.motive, "target": self.target.name}, secret=True)
-                choice = w.ask(m, q).choice
-                if choice == "wait":
-                    self.ask_again = w.turn + 60
-                else:
-                    item = free[int(choice.split(":")[1])]
+                def then(a):
+                    item = None if a.choice == "wait" else free[int(a.choice.split(":")[1])]
+                    if not item or item.holder or not item.pos:   # waits, or someone took it meanwhile
+                        self.ask_again = w.turn + 60
+                        return
                     place = w.town.place_name(item.pos)
                     w._set_plan(m, Plan("fetch", place, w.turn + 150, f"get the {item.kind} from {item.origin}",
                                         action="fetch", payload=item, tile=item.pos, secret=True))
+                w.ask(m, q, then)
 
         # the murderer's mind decides: hunt at night (one attack per night), and whom
         if (night and self.kills < self.max_kills and w.turn - self.last_attack > 600
                 and action not in ("hunt", "flee") and w.turn >= self.ask_again):
-            self.prey = self._choose_prey()
-            if self.prey:
-                until = w.turn + ((HUNT_END - minute) % (24 * 60))
-                w._set_plan(m, Plan("hunt", "street", until, "prowl the night", action="hunt",
-                                    tile=self.prey.pos, secret=True))
-                return
-            self.ask_again = w.turn + 60
+            def start(prey):
+                now = w.minute_of_day
+                self.prey = prey
+                if prey and (now >= HUNT_START or now < HUNT_END):   # still night when the answer comes
+                    until = w.turn + ((HUNT_END - now) % (24 * 60))
+                    w._set_plan(m, Plan("hunt", "street", until, "prowl the night", action="hunt",
+                                        tile=prey.pos, secret=True))
+                else:
+                    self.ask_again = w.turn + 60
+            self._choose_prey(start)
+            return
 
         if action == "hunt":
             prey = self.prey
             if not prey or not prey.alive or prey.arrested:
-                self.prey = prey = self._choose_prey()
-                if not prey:
-                    m.plan = None
-                    m.current = None
+                def retarget(new):
+                    self.prey = new
+                    if not new:
+                        m.plan = None
+                        m.current = None
+                self._choose_prey(retarget)
+                prey = self.prey
+                if not prey or not prey.alive or m.name in w.thinking:
                     return
             if m.target != prey.pos:
                 m.plan.tile = m.target = prey.pos
@@ -170,15 +179,15 @@ class Crime:
                 if not witnesses:
                     self._attack(m, prey)
 
-    def _choose_prey(self):
-        """Ask the murderer's mind whom to hunt tonight (or nobody)."""
+    def _choose_prey(self, then):
+        """Ask the murderer's mind whom to hunt tonight (or nobody); then(person or None)."""
         w, m = self.world, self.murderer
         civilians = [p for p in w.living() if p is not m and p.job not in POLICE and not p.arrested]
         candidates = nearest_first(m, civilians)
         if self.target in civilians and self.target not in candidates:
             candidates.insert(0, self.target)
         if not candidates:
-            return None
+            return then(None)
         options = {f"hunt:{p.name}": f"{p.name}, {p.look}, now in {w.town.place_name(p.pos)}"
                    + (" (the one I hate)" if p is self.target else "") for p in candidates}
         options["stay_home"] = "not tonight"
@@ -187,8 +196,10 @@ class Crime:
                       "weapon": m.weapon or "fist", "kills": self.kills,
                       "distances": {f"hunt:{p.name}": round(math.dist(p.pos, m.pos), 1) for p in candidates}},
                      secret=True)
-        choice = w.ask(m, q).choice
-        return None if choice == "stay_home" else w.by_name[choice.split(":", 1)[1].lower()]
+        def answered(a):
+            prey = None if a.choice == "stay_home" else w.by_name[a.choice.split(":", 1)[1].lower()]
+            then(prey if prey and prey.alive and not prey.arrested else None)
+        w.ask(m, q, answered)
 
     def _on_fetch(self, m, plan):
         w, item = self.world, plan.payload
@@ -304,12 +315,13 @@ class Crime:
             options["investigate"] = f"go to {w.town.place_name(pos)} and see what happened"
         where = f"from {w.town.place_name(pos)}" if pos else "somewhere nearby"
         q = Question("noise", f"I hear {what} {where}.", options, {"sound": what, "place": w.town.place_name(pos) if pos else None})
-        choice = w.ask(p, q).choice
-        if choice == "investigate":
-            w._set_plan(p, Plan("check", "street", w.turn + 45, f"find out what the {what.split()[-1]} was",
-                                action="check_noise", tile=pos))
-        elif choice == "hide":
-            w._set_plan(p, Plan("hide", p.home, w.turn + 90, "hide at home after hearing " + what))
+        def then(a):
+            if a.choice == "investigate":
+                w._set_plan(p, Plan("check", "street", w.turn + 45, f"find out what the {what.split()[-1]} was",
+                                    action="check_noise", tile=pos))
+            elif a.choice == "hide":
+                w._set_plan(p, Plan("hide", p.home, w.turn + 90, "hide at home after hearing " + what))
+        w.ask(p, q, then)
 
     def _on_check_noise(self, p, plan):
         plan.done, plan.until_turn = True, min(plan.until_turn, self.world.turn + 10)
@@ -367,12 +379,14 @@ class Crime:
         q = Question("body", f"I just found {body.victim} dead in {place}.",
                      {"report": "run to the police station", "flee": "run home"},
                      {"victim": body.victim, "place": place})
-        if w.ask(p, q).choice == "flee":
-            w._set_plan(p, Plan("flee", p.home, w.turn + 120, "run home in terror"))
-        else:
-            w._set_plan(p, Plan("report", "Police Station", w.turn + REPORT_PATIENCE, f"report the body of {body.victim}",
-                                action="report_crime", payload={"kind": "body", "body": body}))
-        self.on_news(p, news)
+        def then(a):
+            if a.choice == "flee":
+                w._set_plan(p, Plan("flee", p.home, w.turn + 120, "run home in terror"))
+            else:
+                w._set_plan(p, Plan("report", "Police Station", w.turn + REPORT_PATIENCE, f"report the body of {body.victim}",
+                                    action="report_crime", payload={"kind": "body", "body": body}))
+            self.on_news(p, news)
+        w.ask(p, q, then)
 
     def on_news(self, p, text):
         """When someone learns of a murder, they may remember what they saw that night."""
@@ -387,10 +401,12 @@ class Crime:
                 q = Question("news", f"{text} That night I saw {s[1]} out in {place}.",
                              {"report": "tell the police what I saw", "keep_quiet": "keep it to myself"},
                              {"label": s[1], "place": place, "victim": victim})
-                if w.ask(p, q).choice == "report":
-                    w._set_plan(p, Plan("report", "Police Station", w.turn + REPORT_PATIENCE, "tell the police what they saw",
-                                        action="report_crime",
-                                        payload={"kind": "sighting", "label": s[1], "turn": s[0], "place": place}))
+                def then(a, s=s, place=place):
+                    if a.choice == "report" and not (p.plan and p.plan.action == "report_crime"):
+                        w._set_plan(p, Plan("report", "Police Station", w.turn + REPORT_PATIENCE, "tell the police what they saw",
+                                            action="report_crime",
+                                            payload={"kind": "sighting", "label": s[1], "turn": s[0], "place": place}))
+                w.ask(p, q, then)
                 return
 
     # --- the police -----------------------------------------------------------
@@ -503,12 +519,16 @@ class Crime:
         options["wait"] = "gather more evidence first"
         q = Question("arrest", f"The clues so far point at: {', '.join(f'{n} ({s})' for n, s in ranked)}.",
                      options, {"scores": dict(ranked), "clues": [c["text"] for c in self.clues], "why": why})
-        choice = w.ask(inv, q).choice
-        if choice.startswith("arrest:"):
-            name = choice.split(":", 1)[1]
-            self.arrest_target = w.by_name[name.lower()]
-            w._set_plan(inv, Plan("arrest", "street", w.turn + 300, f"arrest {name}",
-                                  action="arrest", tile=self.arrest_target.pos))
+        def then(a):
+            if not a.choice.startswith("arrest:") or self.arrest_target:
+                return
+            target = w.by_name[a.choice.split(":", 1)[1].lower()]
+            if not target.alive or target.arrested or target.name in self.cleared:
+                return                     # things changed while the investigator was thinking
+            self.arrest_target = target
+            w._set_plan(inv, Plan("arrest", "street", w.turn + 300, f"arrest {target.name}",
+                                  action="arrest", tile=target.pos))
+        w.ask(inv, q, then)
 
     def _police_turn(self):
         w = self.world

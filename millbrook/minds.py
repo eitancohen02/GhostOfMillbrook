@@ -45,10 +45,28 @@ class Answer:
     reasoning: str = ""
 
 
+@dataclass
+class Thought:
+    """A slow mind at work: the world applies `then` when `future` is done."""
+    person: object
+    q: Question
+    then: object
+    mind: object
+    future: object
+    entries: list          # log entries (kind, who, text, details) to write when it finishes
+    turn: int              # when it started
+
+
 class Mind:
     source = "mind"        # shown in the log's `think` entries
+    slow = False           # slow minds think in the background: begin() instead of decide()
 
     def decide(self, me, q, world):
+        raise NotImplementedError
+
+    def begin(self, me, q, world):
+        """For slow minds, on the main thread: return (work, entries). work() runs in a thread
+        and returns an Answer; entries collects log entries to write when it is done."""
         raise NotImplementedError
 
 

@@ -10,7 +10,8 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
 - Everything runs in the uv venv: `uv run main.py` (pygame window), `uv run main.py --text`
 - Repeatable demo: `uv run main.py --seed 7 --commands demo_commands.txt`; options `--kills N`, `--no-murder`
 - Agent run (phase 1): `uv run main.py --text --seed 7 --speed 0 --turns 1800 --agent detective --commands agent_commands.txt`;
-  `--agent NAME_OR_JOB` (repeatable) gives a resident a `ClaudeMind`. The world waits while it thinks (no queue yet)
+  `--agent NAME_OR_JOB` (repeatable) gives a resident a `ClaudeMind`. Agents think in background threads (at most 3);
+  the town goes on, and waits only for a thought older than 15 minutes (`World.ask(p, q, then)`, `_collect_thoughts`)
 - `--manager`: a Claude game manager (Sonnet) sets up the mystery before turn 1; all its entries are secret
 - Tool checks: `uv run checks/haiku_check.py`, `uv run checks/d3_check.py` (Ollama with `d3:2b`; the machine has 7 GB of RAM)
 - Log viewer: `uv run viewer.py` (index of all runs), `--latest`, or a path; writes HTML to `views/` (git-ignored)

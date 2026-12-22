@@ -76,14 +76,21 @@ class ClaudeMind(Mind):
     def __init__(self, model=MODEL):
         self.model = model
 
-    def decide(self, me, q, world):
-        log = world.log
+    slow = True             # thinks in the background; the town keeps going
+
+    def begin(self, me, q, world):
+        """On the main thread: read the inbox, log the wake-up, and build the session.
+        Returns (work, entries): work() runs in a thread; entries are logged when it is done."""
+        secret = {"secret": True} if q.secret else {}
         inbox = me.read_inbox(world.turn)
         seen = [f"[{i['clock'].split(' ', 2)[-1] or 'earlier'}] {i['text']}" for i in inbox[-INBOX_LINES:]]
-        log.write("wake", me.name, f"{me.name} is woken to decide: {q.situation}",
-                  reason=q.kind, mind=self.source, model=self.model, inbox_items=len(inbox), inbox=seen)
+        world.log.write("wake", me.name, f"{me.name} is woken to decide: {q.situation}",
+                        reason=q.kind, mind=self.source, model=self.model, inbox_items=len(inbox), inbox=seen, **secret)
         prompt = self._prompt(me, q, world, seen)
-        picked = {}
+        system = SYSTEM.format(name=me.name, job=me.job, trait=me.trait, home=me.home, look=me.look,
+                               story=(f"\nYour story: {me.backstory}" if me.backstory else "") + ties_text(me),
+                               work=f" and work at the {me.workplace}" if me.workplace else "")
+        entries, picked = [], {}
 
         @tool("choose", "Decide what you do now: pick one option key and explain briefly.",
               {"type": "object",
@@ -97,31 +104,28 @@ class ClaudeMind(Mind):
             option = str(args.get("option", ""))
             ok = option in q.options and not picked
             why = None if ok else ("already chose" if picked else f"'{option}' is not one of {sorted(q.options)}")
-            log.write("tool", me.name, f"{me.name} calls choose('{option}')"
-                      + ("" if ok else f": refused, {why}."),
-                      tool="choose", args=args, accepted=ok, refusal=why, question=q.kind,
-                      **({"secret": True} if q.secret else {}))
+            entries.append(("tool", me.name, f"{me.name} calls choose('{option}')" + ("" if ok else f": refused, {why}."),
+                            dict(tool="choose", args=args, accepted=ok, refusal=why, question=q.kind, **secret)))
             if not ok:
                 return {"content": [{"type": "text", "text": f"Refused: {why}. Choose again."}], "is_error": True}
             picked.update(args)
             return {"content": [{"type": "text", "text": "Done."}]}
 
-        server = create_sdk_mcp_server("millbrook", tools=[choose])
-        options = ClaudeAgentOptions(
-            model=self.model, system_prompt=SYSTEM.format(
-                name=me.name, job=me.job, trait=me.trait, home=me.home, look=me.look,
-                story=(f"\nYour story: {me.backstory}" if me.backstory else "") + ties_text(me),
-                work=f" and work at the {me.workplace}" if me.workplace else ""),
-            mcp_servers={"millbrook": server}, allowed_tools=["mcp__millbrook__choose"],
-            tools=[], setting_sources=[], max_turns=3)
-        result, said = run_agent(prompt, options)
-        log.write("model", me.name, f"{me.name}'s mind ({self.model}) answered in {result.duration_ms / 1000:.1f}s"
-                  + (f", about ${result.total_cost_usd:.4f}" if result.total_cost_usd else "") + ".",
-                  model=self.model, question=q.kind, **usage_details(result),
-                  prompt=prompt, said=said.strip() or None)
-        if not picked:
-            raise RuntimeError("the agent never made a valid choice")
-        return Answer(picked["option"], picked.get("thought", ""), picked.get("feeling", ""), picked.get("reasoning", ""))
+        def work():   # in a worker thread: no world or log access here
+            options = ClaudeAgentOptions(
+                model=self.model, system_prompt=system,
+                mcp_servers={"millbrook": create_sdk_mcp_server("millbrook", tools=[choose])},
+                allowed_tools=["mcp__millbrook__choose"], tools=[], setting_sources=[], max_turns=3)
+            result, said = run_agent(prompt, options)
+            entries.append(("model", me.name, f"{me.name}'s mind ({self.model}) answered in {result.duration_ms / 1000:.1f}s"
+                            + (f", about ${result.total_cost_usd:.4f}" if result.total_cost_usd else "") + ".",
+                            dict(model=self.model, question=q.kind, **usage_details(result),
+                                 prompt=prompt, said=said.strip() or None, **secret)))
+            if not picked:
+                raise RuntimeError("the agent never made a valid choice")
+            return Answer(picked["option"], picked.get("thought", ""), picked.get("feeling", ""),
+                          picked.get("reasoning", ""))
+        return work, entries
 
     def _prompt(self, me, q, world, seen):
         place = world.town.place_name(me.pos)
