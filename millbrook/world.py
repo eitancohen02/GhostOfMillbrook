@@ -6,7 +6,7 @@ import re
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-from .minds import Question, ScriptedMind, Thought
+from .minds import Answer, HandOff, Question, ScriptedMind, Thought
 from .people import NAMES, Plan, populate
 from .town import DAY_END, DAY_START, Town, layout_size, make_layout
 
@@ -118,6 +118,13 @@ def check_talk(ctx, args, said):
     if not awake:
         return False, f"{label} is asleep", None
     return True, None, {"to": name, "label": label, "line": line, "news": bool(args.get("news", False))}
+
+
+class _Code:
+    source = "code"           # decisions code settles for a lab mind, with no model
+
+
+CODE = _Code()
 
 
 class World:
@@ -474,18 +481,25 @@ class World:
                 queue = self.waiting_questions.setdefault(p.name, [])
                 queue[:] = [(qq, tt) for qq, tt in queue if qq.kind != q.kind] + [(q, then)]
                 return None
-            try:
-                work, entries = mind.begin(p, q, self)
-            except Exception as e:
-                return self._fallback(p, q, then, mind, e)
-            self.thinking[p.name] = Thought(p, q, then, mind, self.pool.submit(work), entries, self.turn)
-            return None
+            first = mind.first(p, q, self)          # code first (a D3Mind keeps its plan, or picks Claude)
+            if isinstance(first, Answer):
+                return self._settle(p, q, then, CODE, first)
+            return self._think(p, q, then, first or mind)
         try:
             a = mind.decide(p, q, self)
             self._check(a, q)
         except Exception as e:  # a model call failed or answered nonsense: the character falls back to its script
             return self._fallback(p, q, then, mind, e)
         return self._settle(p, q, then, mind, a)
+
+    def _think(self, p, q, then, mind):
+        """Start a slow mind on a question in the background."""
+        try:
+            work, entries = mind.begin(p, q, self)
+        except Exception as e:
+            return self._fallback(p, q, then, mind, e)
+        self.thinking[p.name] = Thought(p, q, then, mind, self.pool.submit(work), entries, self.turn)
+        return None
 
     @staticmethod
     def _check(a, q):
@@ -525,11 +539,17 @@ class World:
                 continue
             try:
                 a = t.future.result()
-                self._check(a, t.q)
+                if not isinstance(a, HandOff):
+                    self._check(a, t.q)
             except Exception as e:
                 self._fallback(t.person, t.q, t.then, t.mind, e)
             else:
-                self._settle(t.person, t.q, t.then, t.mind, a)
+                if isinstance(a, HandOff):           # d3 was unsure: the same question goes to Claude
+                    self._think(t.person, t.q, t.then, a.mind)
+                    if name in self.thinking:
+                        continue                     # questions asked meanwhile wait for that answer
+                else:
+                    self._settle(t.person, t.q, t.then, t.mind, a)
             queued = self.waiting_questions.pop(name, [])
             if queued:
                 q, then = queued.pop(0)

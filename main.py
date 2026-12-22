@@ -20,7 +20,7 @@ from millbrook.runlog import RunLog
 from millbrook.world import World
 
 ROOT = Path(__file__).resolve().parent
-ECHO_KINDS = {"message", "think", "person", "error", "wake", "tool", "model"}
+ECHO_KINDS = {"message", "think", "person", "error", "wake", "tool", "model", "decide"}
 
 
 def read_commands(path):
@@ -49,8 +49,10 @@ def main():
     ap.add_argument("--setup", metavar="FILE",
                     help="replay a manager setup (a -setup.json file or a run log) with no model call")
     ap.add_argument("--agent", action="append", default=[], metavar="NAME_OR_JOB",
-                    help="run this resident with a Claude agent mind: a name, or a job (e.g. detective); "
-                         "repeat for several agents")
+                    help="make this resident a main character (an agent): a name, or a job (e.g. detective); "
+                         "repeat for several. The detective and the killer use Claude for every decision; "
+                         "others ask d3 first and Claude when d3 is unsure")
+    ap.add_argument("--no-d3", action="store_true", help="every --agent uses Claude for every decision (no Ollama)")
     ap.add_argument("--text", action="store_true", help="run in the terminal instead of a window")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)  # "path:frame", for testing the window
     args = ap.parse_args()
@@ -95,9 +97,16 @@ def main():
                                                      else "no resident with that name or job"))
         if p.mind.acts:
             continue                       # named twice
-        p.mind = ClaudeMind()
-        log.write("event", "world", f"{p.name} the {p.job} is played by a Claude agent.",
-                  cause="setup", agent=p.name, mind="claude")
+        killer = bool(world.crime and p is world.crime.murderer)
+        always_claude = args.no_d3 or p.job == "detective" or killer
+        if always_claude:
+            p.mind = ClaudeMind()
+        else:
+            from millbrook.d3_mind import D3Mind
+            p.mind = D3Mind(ClaudeMind())
+        log.write("event", "world", f"{p.name} the {p.job} is played by "
+                  + ("a Claude agent." if always_claude else "an agent that asks d3 first, then Claude."),
+                  cause="setup", agent=p.name, mind=p.mind.source, **({"secret": True} if killer else {}))
     ghost = Ghost(world)
     control = {"paused": False, "speed": args.speed, "running": True}
     schedule = read_commands(args.commands) if args.commands else {}
