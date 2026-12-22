@@ -18,6 +18,7 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
   and opens it in the Windows browser. URL settings like `#who=Clara&secrets=1` preset the filters.
   Headless check: `~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell --screenshot`.
 - Test the GUI headless with `SDL_VIDEODRIVER=dummy` and `App.run(screenshot=(path, frame))`.
+  Feed fake `wake`/`tool`/`model`/`think` entries through `log.write`; a real ClaudeMind in a test makes paid calls.
 
 ## Code map
 - `millbrook/runlog.py`: JSONL log, one file per run in `logs/`; every entry has time, turn, clock, kind, who, text
@@ -32,7 +33,8 @@ A grid-town murder mystery. The person plays a ghost who whispers to residents.
   and falls back to the script
 - `millbrook/manager.py`: the game manager; runs before the world exists; tools checked by code (`assign_roles`, `design_map`, `set_relationships`, `choose_murderer`), random setup on failure
 - `millbrook/claude_mind.py`: `ClaudeMind`, a Haiku agent with one in-process tool `choose`; logs wake, tool, model, think
-- `millbrook/ghost.py`: the person's commands; `millbrook/gui.py`: the pygame window (F2 reveals secrets, F3 skips ahead to the next notable moment)
+- `millbrook/ghost.py`: the person's commands; `millbrook/gui.py`: the pygame window (F2 reveals secrets, F3 skips ahead to the next notable moment,
+  F4 swaps the calm "now" view for the full feed); clicking an agent shows its last wake (inbox, thought, prompt, cost)
 - `millbrook/pixelart.py`: procedural pixel art (no image files), oblique 3/4 view with cut-away buildings;
   drawn at 10 art px per tile and scaled 2× or 3× (`--scale`, or `MILLBROOK_SCALE` for headless tests).
   Sprites follow each resident's `look`, so witnesses' descriptions can be checked by eye.
