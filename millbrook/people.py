@@ -166,12 +166,12 @@ def build_routine(job, work, home, rng, patrol=False):
     return r
 
 
-def populate(town, rng, roles=None, ties=None):
+def populate(town, rng, roles=None, ties=None, homes=None):
     """Create the residents. `roles` (from the game manager) fixes each name's job, trait and
     backstory, in its order; without it, names, jobs and traits are dealt from the seed."""
     names = NAMES[:]
     rng.shuffle(names)
-    homes = [b.name for b in town.buildings.values() if b.kind == "home"]
+    houses = [b.name for b in town.buildings.values() if b.kind == "home"]
     workshops = ["Smithy", "Market", "Bakery"]
     people = []
     patrol_given = False
@@ -181,7 +181,7 @@ def populate(town, rng, roles=None, ties=None):
         slots = [(job, work, None) for job, work, count, _, _ in JOBS for _ in range(count)]
     for job, work, role in slots:
         name = role["name"] if role else names.pop()
-        home = homes[len(people) % len(homes)]
+        home = (homes or {}).get(name) or houses[len(people) % len(houses)]
         if work == "*":
             work_place = rng.choice(workshops)
         else:

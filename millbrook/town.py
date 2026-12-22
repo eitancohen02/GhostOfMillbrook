@@ -34,6 +34,74 @@ CODES = {"Police Station": "P", "Tavern": "T", "Bakery": "B", "Clinic": "C",
 
 LAMPS = [(5, 7), (16, 7), (27, 7), (38, 7), (5, 15), (16, 15), (27, 15), (38, 15), (22, 22)]
 
+# what a map must hold (the game manager may lay these out anew, see layout_problems)
+PUBLIC = {"Police Station": "work", "Tavern": "public", "Bakery": "work", "Clinic": "work",
+          "Smithy": "work", "Town Hall": "work", "Market": "public"}
+MIN_SIZE = {"Police Station": (10, 6), "Tavern": (10, 6), "Bakery": (8, 6), "Clinic": (10, 6),
+            "Smithy": (8, 6), "Town Hall": (9, 6), "Market": (8, 6), "home": (6, 5)}
+MAX_SIZE = (16, 9)
+MAX_HOUSES = 9
+
+
+def make_layout(buildings):
+    """Turn the manager's buildings ({name, x, y, w, h, door}) into LAYOUT rows."""
+    rows = []
+    for b in buildings:
+        name = b["name"]
+        kind = PUBLIC.get(name, "home")
+        rows.append((name, kind, int(b["x"]), int(b["y"]), int(b["w"]), int(b["h"]),
+                     b.get("door", "top"), name != "Market"))
+    return rows
+
+
+def layout_problems(layout):
+    """Everything wrong with a layout, as short sentences (empty if it is usable)."""
+    problems = []
+    names = [r[0] for r in layout]
+    for n in PUBLIC:
+        if names.count(n) != 1:
+            problems.append(f"there must be exactly one {n} ({names.count(n)} given)")
+    houses = [n for n in names if n not in PUBLIC]
+    for n in houses:
+        if not (n.startswith("House ") and n[6:].isdigit() and 1 <= int(n[6:]) <= MAX_HOUSES):
+            problems.append(f"'{n}' is not allowed: houses are named House 1 to House {MAX_HOUSES}")
+    if len(set(houses)) != len(houses):
+        problems.append("each house name may be used once")
+    if not houses:
+        problems.append("the town needs at least one house")
+    boxes = []
+    for name, kind, x, y, w, h, side, walled in layout:
+        mw, mh = MIN_SIZE.get(name, MIN_SIZE["home"])
+        if w < mw or h < mh:
+            problems.append(f"{name} is {w}x{h}, smaller than the minimum {mw}x{mh}")
+        if w > MAX_SIZE[0] or h > MAX_SIZE[1]:
+            problems.append(f"{name} is {w}x{h}, larger than the maximum {MAX_SIZE[0]}x{MAX_SIZE[1]}")
+        if x < 1 or y < 1 or x + w > W - 1 or y + h > H - 1:
+            problems.append(f"{name} at x={x}, y={y}, {w}x{h} must stay inside x 1..{W - 2}, y 1..{H - 2}")
+        if side not in ("top", "bottom"):
+            problems.append(f"{name}'s door must be on the top or bottom side")
+        boxes.append((name, x, y, w, h))
+    for i, (a, ax, ay, aw, ah) in enumerate(boxes):
+        for b, bx, by, bw, bh in boxes[i + 1:]:   # a street at least one tile wide between buildings
+            if ax - 1 < bx + bw and bx - 1 < ax + aw and ay - 1 < by + bh and by - 1 < ay + ah:
+                problems.append(f"{a} and {b} overlap or touch; leave at least one street tile between them")
+    if problems:
+        return problems
+    town = Town(layout)
+    for b in town.buildings.values():
+        if b.walled:
+            ox, oy = b.door[0], b.door[1] + (-1 if b.door[1] == b.y else 1)
+            if not town.in_bounds((ox, oy)) or town.grid[oy][ox] != STREET:
+                problems.append(f"{b.name}'s door does not open onto a street")
+    if problems:
+        return problems
+    start = town.buildings["Town Hall"].door
+    for b in town.buildings.values():
+        goal = b.door or b.tiles[0]
+        if goal != start and not town.path(start, goal):
+            problems.append(f"{b.name} cannot be reached from the Town Hall")
+    return problems
+
 
 @dataclass
 class Building:
@@ -49,11 +117,12 @@ class Building:
 
 
 class Town:
-    def __init__(self):
+    def __init__(self, layout=None):
+        self.layout = layout or LAYOUT
         self.grid = [[STREET] * W for _ in range(H)]
         self.buildings = {}
         self.inside = {}  # (x, y) -> Building, for interior tiles
-        for name, kind, x, y, w, h, side, walled in LAYOUT:
+        for name, kind, x, y, w, h, side, walled in self.layout:
             b = Building(name, kind, x, y, w, h, walled)
             for yy in range(y, y + h):
                 for xx in range(x, x + w):
@@ -71,6 +140,31 @@ class Town:
                 b.door = (dx, dy)
             self.buildings[name] = b
         self.street_tiles = [(x, y) for y in range(H) for x in range(W) if self.grid[y][x] == STREET]
+        if self.layout is LAYOUT:
+            self.lamps = list(LAMPS)
+            self.paved = {(x, y) for x, y in self.street_tiles if 6 <= y <= 7 or 14 <= y <= 15}
+        else:
+            self.lamps, self.paved = self._lamps_and_roads()
+
+    def _lamps_and_roads(self):
+        """For a new map: a lamp outside each door (not too close to another), and paved
+        roads from every door to the Town Hall."""
+        lamps = []
+        hall = self.buildings["Town Hall"].door
+        paved = set()
+        for b in self.buildings.values():
+            goal = b.door or b.tiles[0]
+            paved.update(p for p in self.path(hall, goal) if self.grid[p[1]][p[0]] == STREET)
+            if not b.door:
+                continue
+            out = 1 if b.door[1] != b.y else -1
+            for dx in (-2, 2, -1, 1):
+                spot = (b.door[0] + dx, b.door[1] + out)
+                if (self.in_bounds(spot) and self.grid[spot[1]][spot[0]] == STREET
+                        and all(math.dist(spot, l) >= 5 for l in lamps)):
+                    lamps.append(spot)
+                    break
+        return lamps, paved
 
     # --- geometry -------------------------------------------------------
     @staticmethod
@@ -152,12 +246,12 @@ class Town:
             return DAY_START <= minute_of_day < INDOOR_LIGHTS_OFF
         if DAY_START <= minute_of_day < DAY_END:
             return True
-        return any(math.dist(p, lamp) <= LAMP_RADIUS for lamp in LAMPS)
+        return any(math.dist(p, lamp) <= LAMP_RADIUS for lamp in self.lamps)
 
     # --- display ----------------------------------------------------------
     def render(self, people):
         rows = [row[:] for row in self.grid]
-        for lamp in LAMPS:
+        for lamp in self.lamps:
             rows[lamp[1]][lamp[0]] = "*"
         # building initials in the top-left interior tile
         for b in self.buildings.values():
@@ -169,5 +263,5 @@ class Town:
             counts[p.pos] = counts.get(p.pos, 0) + 1
         for (x, y), n in counts.items():
             rows[y][x] = "@" if n == 1 else str(min(n, 9))
-        legend = "  @=person (digit = several)  *=lamp  +=door  1-7=houses  P=Police T=Tavern B=Bakery C=Clinic S=Smithy H=Town Hall M=Market"
+        legend = "  @=person (digit = several)  *=lamp  +=door  1-9=houses  P=Police T=Tavern B=Bakery C=Clinic S=Smithy H=Town Hall M=Market"
         return "\n".join("".join(r) for r in rows) + "\n" + legend

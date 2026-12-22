@@ -554,7 +554,7 @@ class App:
             overlay = pygame.Surface((W * T, H * T), pygame.SRCALPHA)
             overlay.fill((10, 12, 40, alpha))
             hole = px.radial(34, alpha)
-            for lx, ly in px.LAMPS:
+            for lx, ly in self.world.town.lamps:
                 overlay.blit(hole, (lx * T + 5 - 34, ly * T + 4 - 34), special_flags=pygame.BLEND_RGBA_SUB)
             fire = px.radial(16, alpha)
             for fx, fy in self.art.fires:

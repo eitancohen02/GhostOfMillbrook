@@ -7,6 +7,7 @@ manager does not settle validly is filled in by the random setup, with an `error
 It runs before the world exists, so code checks each call against the manager's own
 earlier choices. Tools, in the order they must be called:
   assign_roles(residents)                           job, trait and backstory for everyone
+  design_map(buildings)                             where every building stands, and who lives where
   set_relationships(ties)                           friends, rivals, debts, old loves
   choose_murderer(murderer, target, motive, careful)
 If roles are never accepted, the whole setup is random.
@@ -21,6 +22,7 @@ from collections import Counter
 
 from .claude_mind import run_agent, usage_details
 from .people import JOBS, NAMES, TRAITS
+from .town import H, MAX_HOUSES, MAX_SIZE, MIN_SIZE, PUBLIC, W, Town, layout_problems, make_layout
 
 MODEL = "claude-sonnet-5-6"   # the CLI warns "unrecognized_model" but serves it
 POLICE = ("officer", "detective")
@@ -72,7 +74,48 @@ class Manager:
         self.choices["assign_roles"] = [
             {"name": name, "job": str(r["job"]).strip().lower(), "trait": str(r["trait"]).strip().lower(),
              "backstory": str(r["backstory"]).strip()} for r, name in zip(rows, names)]
-        return True, "Accepted: the roles are set. Now call choose_murderer."
+        return True, "Accepted: the roles are set. Now call design_map."
+
+    def _design_map(self, args):
+        if "assign_roles" not in self.choices:
+            return False, "call assign_roles first (and have it accepted)"
+        rows = args.get("buildings")
+        if not isinstance(rows, list) or not all(isinstance(b, dict) for b in rows):
+            return False, "buildings must be a list of {name, x, y, w, h, door, residents}"
+        try:
+            layout = make_layout(rows)
+        except (KeyError, TypeError, ValueError) as e:
+            return False, f"each building needs name, x, y, w, h (whole numbers) and door ({e})"
+        problems = layout_problems(layout)
+        homes = {}
+        names = {n.lower(): n for n in NAMES}
+        for b in rows:
+            residents = b.get("residents") or []
+            if b["name"] in PUBLIC:
+                if residents:
+                    problems.append(f"nobody lives in the {b['name']}; list residents only for houses")
+                continue
+            if not residents:
+                problems.append(f"{b['name']} has nobody living in it")
+            for r in residents:
+                n = names.get(str(r).strip().lower())
+                if not n:
+                    problems.append(f"'{r}' in {b['name']} is not a resident")
+                elif n in homes:
+                    problems.append(f"{n} is housed twice ({homes[n]} and {b['name']})")
+                else:
+                    homes[n] = b["name"]
+        homeless = sorted(set(NAMES) - set(homes))
+        if homeless:
+            problems.append(f"nobody gave a home to: {', '.join(homeless)}")
+        if problems:
+            picture = "" if any("overlap" in p or "inside" in p or "exactly one" in p for p in problems) else \
+                "\nThe map as given:\n" + Town(layout).render([])
+            return False, "; ".join(problems[:12]) + picture
+        self.choices["design_map"] = {"buildings": [
+            {k: b.get(k) for k in ("name", "x", "y", "w", "h", "door")} for b in rows], "homes": homes}
+        return True, "Accepted: this is the town. Here it is:\n" + Town(layout).render([]) + \
+            "\nNow call set_relationships."
 
     def _set_relationships(self, args):
         if "assign_roles" not in self.choices:
@@ -148,6 +191,19 @@ class Manager:
                                  {"residents": ({"type": "array", "items": resident}, "all 30 residents, once each"),
                                   "reasoning": ("string", "the idea behind this cast, in one or two sentences")},
                                  self._assign_roles),
+                 self._make_tool("design_map",
+                                 "Lay out the town: every building's position, size and door, and who lives in each house.",
+                                 {"buildings": ({"type": "array", "items": {"type": "object", "properties": {
+                                     "name": {"type": "string"},
+                                     "x": {"type": "integer"}, "y": {"type": "integer"},
+                                     "w": {"type": "integer"}, "h": {"type": "integer"},
+                                     "door": {"type": "string", "enum": ["top", "bottom"]},
+                                     "residents": {"type": "array", "items": {"type": "string"},
+                                                   "description": "houses only: who lives here"}},
+                                     "required": ["name", "x", "y", "w", "h", "door"]}},
+                                     "the seven public places plus 1 to 9 houses"),
+                                  "reasoning": ("string", "how the layout fits these people, in one or two sentences")},
+                                 self._design_map),
                  self._make_tool("set_relationships",
                                  "Set who is tied to whom: friends, rivals, debts and old loves.",
                                  {"ties": ({"type": "array", "items": {"type": "object", "properties": {
@@ -171,7 +227,7 @@ class Manager:
             model=self.model, system_prompt=SYSTEM,
             mcp_servers={"manager": create_sdk_mcp_server("manager", tools=tools)},
             allowed_tools=[f"mcp__manager__{t.name}" for t in tools],
-            tools=[], setting_sources=[], max_turns=8)
+            tools=[], setting_sources=[], max_turns=14)
         try:
             result, said = run_agent(prompt, options, timeout=180)
         except Exception as e:
@@ -181,7 +237,7 @@ class Manager:
         self.secret("model", f"The game manager ({self.model}) finished in {result.duration_ms / 1000:.1f}s"
                     + (f", about ${result.total_cost_usd:.4f}" if result.total_cost_usd else "") + ".",
                     model=self.model, question="setup", **usage_details(result), said=said.strip() or None)
-        for name in ("assign_roles", "set_relationships", "choose_murderer"):
+        for name in ("assign_roles", "design_map", "set_relationships", "choose_murderer"):
             if name not in self.choices:
                 self.log.write("error", "manager", f"The game manager never made a valid {name} call; "
                                      "the random setup fills the gap.", fallback="random", tool=name)
@@ -212,7 +268,7 @@ class Manager:
                                        " (works at the Smithy, Market or Bakery)" if work == "*" else " (no fixed work)")
                 for job, work, count, _, _ in JOBS]
         return "\n".join([
-            f"Millbrook has 30 residents. Places: {', '.join(Town().buildings)}.",
+            f"Millbrook has 30 residents. Public places: {', '.join(PUBLIC)}.",
             f"Their names: {', '.join(NAMES)}.",
             "", "Jobs to fill, exactly this many of each:", *jobs,
             "", f"Traits (one each; they shape how a person reacts to rumours, screams and ghostly voices): "
@@ -220,6 +276,18 @@ class Manager:
             "Backstories are known around town; they give residents history with each other.",
             "Police (officer, detective) investigate and cannot be the murderer or the first target.",
             "Weapons lie in the Bakery and Tavern (knives) and the Smithy (a hammer); the police carry guns.",
-            "", "Call the tools in this order: assign_roles, set_relationships, choose_murderer,",
-            "so the ties grow out of the backstories and the motive out of both.",
+            "", f"The map is a grid of {W}x{H} tiles (x 0..{W - 1} left to right, y 0..{H - 1} top to bottom).",
+            "Buildings are rectangles including their walls; code draws walls, streets and lamps.",
+            f"Keep buildings inside x 1..{W - 2} and y 1..{H - 2}, with at least one street tile between them,",
+            "and each door (in the middle of its top or bottom wall) must open onto a street.",
+            "Minimum sizes (w x h): " + ", ".join(f"{n} {a}x{b}" for n, (a, b) in MIN_SIZE.items() if n != "home")
+            + f", houses {MIN_SIZE['home'][0]}x{MIN_SIZE['home'][1]}; maximum {MAX_SIZE[0]}x{MAX_SIZE[1]}.",
+            f"Required: the seven places above (the Market is an open square), plus 1 to {MAX_HOUSES} houses named",
+            "House 1, House 2, ... Every resident lives in exactly one house; fit households to the people",
+            "(families, lodgers, someone who lives alone, who lives near whom), and place buildings so",
+            "the layout tells the story: who lives by the tavern, whose house stands apart, which shops face",
+            "each other. Do not just copy a tidy grid of rows. Example of one building:",
+            '  {"name": "House 3", "x": 30, "y": 2, "w": 7, "h": 5, "door": "bottom", "residents": ["Ida", "Otto"]}',
+            "", "Call the tools in this order: assign_roles, design_map, set_relationships, choose_murderer,",
+            "so the town and ties grow out of the backstories and the motive out of all of them.",
         ])

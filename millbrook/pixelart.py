@@ -15,7 +15,7 @@ import random
 
 import pygame
 
-from .town import DOOR, FLOOR, LAMPS, STREET, WALL, H, W
+from .town import DOOR, FLOOR, STREET, WALL, H, W
 
 T = 10            # art pixels per tile
 WALL_H = 10       # tall walls (north and side)
@@ -84,7 +84,7 @@ class TownArt:
         self.town = town
         self.ground = pygame.Surface((W * T, H * T))
         self.rows = [pygame.Surface((W * T, T + STRIP_UP), pygame.SRCALPHA) for _ in range(H)]
-        self.lamps = [(lx * T + 5, ly * T + FOOT_Y - 13) for lx, ly in LAMPS]   # lantern centres
+        self.lamps = [(lx * T + 5, ly * T + FOOT_Y - 13) for lx, ly in town.lamps]   # lantern centres
         self.fires = []       # (x, y) art coords of ovens and forges
         self.interiors = []   # (rect, building) for indoor light
         self.signs = []       # (text, art_x, art_y) labels above doors
@@ -115,7 +115,7 @@ class TownArt:
                 rng = seeded("g", x, y)
                 if ch == STREET:
                     near = any((x + dx, y + dy) in built for dx in (-1, 0, 1) for dy in (-1, 0, 1))
-                    if near or 6 <= y <= 7 or 14 <= y <= 15:
+                    if near or (x, y) in town.paved:
                         self._cobble(g, ox, oy, rng)
                     else:
                         self._grass.add((x, y))
@@ -435,7 +435,7 @@ class TownArt:
 
     # --- tall props: lamps, trees, market stalls -------------------------------
     def _paint_props(self):
-        for lx, ly in LAMPS:
+        for lx, ly in self.town.lamps:
             ox, foot = lx * T + 5, ly * T + FOOT_Y
             shadow = pygame.Surface((7, 3), pygame.SRCALPHA)
             pygame.draw.ellipse(shadow, (0, 0, 0, 70), (0, 0, 7, 3))
