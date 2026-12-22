@@ -26,6 +26,7 @@ MOVE_PATIENCE = 120       # a move not reached within this many turns is given u
 TALK_TO_RANGE = 4.0       # how close someone must be (and no wall between) to be talked to
 TALKS_PER_WAKE = 2        # `talk` calls allowed in one wake-up
 LINE_MAX = 240            # characters of one spoken line
+POLICE_NEWS_CAUSES = ("report", "dna test", "released")   # police events every officer agent learns of
 
 SMALL_TALK = [
     "Busy day at the {work}.",
@@ -411,12 +412,47 @@ class World:
         elif e["kind"] == "message":
             for name in e.get("to", []):
                 self._deliver(name, e, "told", f"{e['who']} tells you: \"{e.get('line', e['text'])}\"")
+        elif e["kind"] in ("event", "think"):
+            for name, how in self._concerns(e):
+                self._deliver(name, e, how, e["text"], secret=bool(e.get("secret")))
 
-    def _deliver(self, name, e, how, text):
+    def _concerns(self, e):
+        """Agents an event or a scripted thought is about, so they learn their own results:
+        what they did and found (an examined body, a search), being arrested or released, and,
+        for the police, the case news. Routine comings and goings and a mind's own thoughts
+        (which it already knows) are left out. Only agents' inboxes are filled."""
+        cause, who = str(e.get("cause", "")), e["who"]
+        out = []
+        if e["kind"] == "think":
+            if e.get("source") == "script" and "question" not in e:   # code's reflexes, not a mind's answer
+                out.append((who, "did"))
+            if who == "police":                                       # the case's suspects, as scored by code
+                out += [(p.name, "learned") for p in self.people if p.job in ("officer", "detective")]
+        elif cause not in ("routine", "plan expired", "setup", "clock", "sound") and not cause.startswith("plan:"):
+            if who.lower() in self.by_name:
+                out.append((who, "did"))
+            if cause == "arrest" and e.get("suspect"):
+                out.append((e["suspect"], "happened"))
+            elif cause == "released":
+                m = re.match(r"The police release (\w+):", e["text"])
+                if m:
+                    out.append((m.group(1), "happened"))
+            if cause in POLICE_NEWS_CAUSES:
+                out += [(p.name, "learned") for p in self.people if p.job in ("officer", "detective")]
+        seen, agents = set(), []
+        for name, how in out:
+            p = self.by_name.get(name.lower())
+            if p and p.mind.acts and p.name not in seen:
+                seen.add(p.name)
+                agents.append((p.name, how))
+        return agents
+
+    def _deliver(self, name, e, how, text, secret=False):
         p = self.by_name.get(name.lower())
         if not p or not p.alive:
             return
-        p.inbox.append({"turn": e["turn"], "clock": e["clock"], "how": how, "text": text})
+        p.inbox.append({"turn": e["turn"], "clock": e["clock"], "how": how, "text": text,
+                        **({"secret": True} if secret else {})})
         if len(p.inbox) > self.INBOX_SIZE:
             p.inbox.pop(0)
             p.inbox_lost += 1
@@ -614,6 +650,10 @@ class World:
                      {"speaker": speaker.name, "line": line},
                      secret=bool(self.crime and p is self.crime.murderer), tools=("move", "talk"))
         self.ask(p, q)
+
+    def keeps_secrets(self, p):
+        """The murderer's mind is secret whatever it is asked: its wake-ups, prompts and memories."""
+        return bool(self.crime and p is self.crime.murderer)
 
     def _may_wake(self, p):
         """The wake-up budget for plans and conversation: one per PLAN_WAKE_GAP turns, and at
