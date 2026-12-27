@@ -3,3 +3,4 @@ __pycache__/
 .venv/
 views/
 .claude/worktrees/
+lab10-upload/
