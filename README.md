@@ -28,11 +28,46 @@ uv run main.py
 
 By default, 10 residents close to the story become agents. This needs:
 
-- **Claude**, through the Claude Agent SDK, with a Claude Code login. Agents run on Claude
-  Haiku, and **their calls count against your Claude usage**.
+- **Your own Claude account**, set up as described [below](#using-your-own-claude-account).
+  Agents run on Claude Haiku, and **their calls count against your usage**.
 - **[Ollama](https://ollama.com)** with the `d3:2b` model. Agents other than the detective
   and the murderer ask this local model first, and Claude only when it is unsure. Add
   `--no-d3` to skip it and use Claude for everything.
+
+### Using your own Claude account
+
+The game has no Claude login of its own. It uses the Claude Code login on your computer.
+
+1. Have a paid Claude plan (Pro, Max, Ultra, Team or Enterprise) or a Claude Console account,
+   which is billed per use. The free claude.ai plan doesn't include Claude Code.
+2. Install [Claude Code](https://code.claude.com/docs/en/setup). On macOS, Linux or WSL:
+
+   ```sh
+   curl -fsSL https://claude.ai/install.sh | bash
+   ```
+
+   On Windows, in PowerShell:
+
+   ```powershell
+   irm https://claude.ai/install.ps1 | iex
+   ```
+
+3. Run `claude` and log in through the browser window that opens. Type `/status` to check
+   which account is active, then `/exit` to leave.
+4. Start with a single agent, to see how much it uses:
+
+   ```sh
+   uv run main.py --agent detective
+   ```
+
+If `ANTHROPIC_API_KEY` is set in your environment, it is used instead of your subscription,
+and the calls are billed to that key. Run `unset ANTHROPIC_API_KEY` first to avoid this (in
+PowerShell, `Remove-Item Env:ANTHROPIC_API_KEY`).
+
+If Claude can't be reached, the agents fall back to the scripted rules and the game goes on.
+Never put a key or login token in the project's files.
+
+### Options
 
 | Option | What it does |
 | --- | --- |
